@@ -24,6 +24,7 @@ function items(p, git) {
     return [[p.machine ? `New space on ${p.machine}` : "New space here", "space.new", { machine: p.machine ?? "" }]];
   }
   return [
+    ...(p.session ? [["New session", "session.new", p.session]] : []),
     ["Rename", "space.rename", { id: tg.id }],
     ...(git ? [["New worktree", "worktree", { space: tg.id, action: "new" }], ["Open worktree", "worktree", { space: tg.id, action: "open" }]] : []),
     ...(git === "linked" ? [["Remove worktree", "worktree", { space: tg.id, action: "remove" }]] : []),
@@ -31,12 +32,34 @@ function items(p, git) {
   ];
 }
 
+// A new session is a tab in the same space: same folder, inserted right below the clicked row.
+async function newSession(p, args) {
+  const spaceId = p?.target?.id || args?.space;
+  if (!spaceId || !args?.tab) return;
+  const tabsOf = () => spaces().find((s) => s.id === spaceId)?.tabs ?? [];
+  const before = new Set(tabsOf().map((t) => t.id));
+  if (!before.has(args.tab)) return;
+  const folder = args.cwd || place(spaces().find((s) => s.id === spaceId));
+  run("tab.new", { space: spaceId, folder, focus: false });
+  const tick = () => new Promise((r) => (typeof setTimeout === "function" ? setTimeout(r, 50) : r()));
+  let fresh = null;
+  for (let i = 0; i < 3 && !fresh; i++) {
+    fresh = tabsOf().find((t) => !before.has(t.id)) || null;
+    if (!fresh) await tick();
+  }
+  if (!fresh) return; // created, but no id to move: leave it at the end rather than guessing
+  const target = tabsOf().find((t) => t.id === args.tab);
+  if (target) run("tab.move", { id: fresh.id, index: target.index + 1 });
+  run("tab.select", { id: fresh.id });
+}
+
 function menuIcon(command) {
-  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command === "worktree" ? "git-branch" : command === "space.new" ? "plus" : "terminal";
+  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command === "worktree" ? "git-branch" : command === "space.new" || command === "session.new" ? "plus" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 
 function shortcut(name, args) {
+  if (name === "session.new") return "";
   const value = args && Object.values(args)[0];
   const k = keys().find((b) => b.section === "global" && (b.action === name || b.action === `${name}:${value}`));
   return k ? k.keys : "";
@@ -50,7 +73,7 @@ export default class IdeSpaceMenu extends View {
     this.handle.focus();
     const p = props();
     const space = spaces().find((s) => s.id === p?.target?.id);
-    const folder = space && place(space);
+    const folder = p?.session?.cwd || (space && place(space));
     if (folder) {
       cx.spawn(async (cx2) => {
         this.git = await checkout(folder, space.machine).catch(() => null);
@@ -60,10 +83,13 @@ export default class IdeSpaceMenu extends View {
   }
 
   choose(i) {
-    const it = items(props(), this.git)[i];
+    const p = props();
+    const it = items(p, this.git)[i];
     if (!it) return;
-    closeOverlay(props()?.overlay);
-    if (it[1] === "worktree") {
+    closeOverlay(p?.overlay);
+    if (it[1] === "session.new") {
+      newSession(p, it[2]);
+    } else if (it[1] === "worktree") {
       openOverlay({
         mod: "worktree",
         kind: "dialog",
