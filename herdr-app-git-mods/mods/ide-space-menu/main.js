@@ -24,6 +24,7 @@ function items(p, git) {
     return [[p.machine ? `New space on ${p.machine}` : "New space here", "space.new", { machine: p.machine ?? "" }]];
   }
   return [
+    ...(p.session ? [["New session", "session.new", { space: tg.id }]] : []),
     ["Rename", "space.rename", { id: tg.id }],
     ...(git ? [["New worktree", "worktree", { space: tg.id, action: "new" }], ["Open worktree", "worktree", { space: tg.id, action: "open" }]] : []),
     ...(git === "linked" ? [["Remove worktree", "worktree", { space: tg.id, action: "remove" }]] : []),
@@ -31,8 +32,22 @@ function items(p, git) {
   ];
 }
 
+// New session: a space on the same folder as the right-clicked session, moved right below it.
+function newSession(p) {
+  const sp = spaces();
+  const target = sp.find((s) => s.id === p?.target?.id);
+  if (!target) return;
+  const folder = p?.session?.cwd || place(target);
+  const before = new Set(sp.map((s) => s.id));
+  run("space.new", { folder, machine: target.machine ?? "" });
+  const after = spaces();
+  const fresh = after.find((s) => !before.has(s.id));
+  const moved = after.find((s) => s.id === target.id);
+  if (fresh && moved) run("space.move", { id: fresh.id, index: moved.index + 1 });
+}
+
 function menuIcon(command) {
-  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command === "worktree" ? "git-branch" : command === "space.new" ? "plus" : "terminal";
+  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command === "worktree" ? "git-branch" : command === "space.new" || command === "session.new" ? "plus" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 
@@ -60,10 +75,13 @@ export default class IdeSpaceMenu extends View {
   }
 
   choose(i) {
-    const it = items(props(), this.git)[i];
+    const p = props();
+    const it = items(p, this.git)[i];
     if (!it) return;
-    closeOverlay(props()?.overlay);
-    if (it[1] === "worktree") {
+    closeOverlay(p?.overlay);
+    if (it[1] === "session.new") {
+      newSession(p);
+    } else if (it[1] === "worktree") {
       openOverlay({
         mod: "worktree",
         kind: "dialog",

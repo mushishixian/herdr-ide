@@ -849,8 +849,14 @@ export default class Spaces extends View {
     });
   }
 
-  menu(w) {
-    openOverlay({ mod: "ide-space-menu", kind: "popup", width: 200, height: 260, props: { tab: "space", target: { id: w.id } } });
+  menu(w, session) {
+    openOverlay({
+      mod: "ide-space-menu",
+      kind: "popup",
+      width: 200,
+      height: 260,
+      props: { tab: "space", target: { id: w.id }, session: session ? { pane: session.pane, terminal: session.terminal, cwd: session.cwd } : null },
+    });
   }
 
   buildFolderGroups(sp, ps, ag, terms, foc) {
@@ -907,7 +913,9 @@ export default class Spaces extends View {
         const tm = termByAddr.get(p.terminal);
         const agInfo = agentByPane.get(p.pane);
         const kind = detectKind(p, tm, agInfo);
-        if (!kind) continue;
+        // A plain terminal (shell, or a program it started) is a session too; editors are not.
+        const terminal = !kind && (p.program?.shell === true || p.program?.key === "program");
+        if (!kind && !terminal) continue;
 
         const isFocused = Boolean(
           w.active &&
@@ -958,6 +966,7 @@ export default class Spaces extends View {
           space: w,
           pane: p.pane,
           terminal: p.terminal,
+          cwd: p.cwd,
           kind,
           title,
           status,
@@ -1131,7 +1140,7 @@ export default class Spaces extends View {
       .on_click(() => run("pane.focus", { pane: it.pane }))
       .on_mouse_down("right", (_e, cx) => {
         cx.stop_propagation();
-        this.menu(it.space);
+        this.menu(it.space, it);
       })
       .child(
         div()
