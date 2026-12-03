@@ -44,9 +44,30 @@ function place(s, ps) {
 
 const RAIL_CELL = 32;
 const railCell = (el) => h_flex().flex_none().justify_center().child(el);
-const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
 const normPath = (p) => String(p || "").replace(/[\\/]+$/, "");
 const base = (p) => normPath(p).split(/[\\/]/).pop() || "";
+const gitKey = (on, cwd) => JSON.stringify([on ?? null, normPath(cwd || "")]);
+const where = (s, ps) => gitKey(s.machine ?? null, place(s, ps));
+const rowKey = (s, p, ps) => gitKey(s.machine ?? null, p.cwd || place(s, ps) || s.folder || "");
+const EDITOR_RE = /\b(fresh|nvim|vim|emacs|helix|hx|zed|code)\b/i;
+
+// A pane with no recognised agent is still a session when it is a real terminal.
+function isTerminalPane(p, tm) {
+  if (!p.terminal) return false;
+  if (tm?.labels?.["ide.editor"] === "1") return false;
+  if (EDITOR_RE.test(`${p.program?.key || ""} ${p.program?.name || ""}`)) return false;
+  return p.program?.shell === true || p.program?.key === "program" || !p.program;
+}
+
+function terminalTitle(p, w, cwd) {
+  const tab = (w.tabs ?? []).find((t) => t.id === p.tab);
+  let osc = cleanPrefix(p.title || "").trim();
+  if (/^[~/]|^[A-Za-z]:\\/.test(osc)) osc = "";
+  const named = tab?.named && tab.name && !/^\d+$/.test(String(tab.name)) ? String(tab.name) : "";
+  const prog = p.program?.name && !SHELL_RE.test(String(p.program.name).trim()) ? String(p.program.name).trim() : "";
+  return osc || named || prog || base(cwd) || `Shell ${tab?.index ?? ""}`.trim() || "Terminal";
+}
+
 const FALLBACK = 60000;
 const AT_ONCE = 6;
 
@@ -623,8 +644,7 @@ export default class Spaces extends View {
     const dirtySeq = shared("ide.git.dirtySeq") ?? 0;
     if (dirtySeq !== this.lastDirtySeq) {
       this.lastDirtySeq = dirtySeq;
-      for (const s of sp) {
-        const k = where(s, ps);
+      for (const k of Object.values(this.at)) {
         if (JSON.parse(k)[1]) due.add(k);
       }
     }
@@ -633,7 +653,7 @@ export default class Spaces extends View {
     const sig =
       sp.map((s) => `${s.id}:${s.active}:${s.status}:${this.spaceAgent[s.id] ?? ""}`).join(";") +
       "|" +
-      ps.map((p) => `${p.pane}:${p.focused}:${p.status}:${p.program?.id ?? ""}:${p.title ?? ""}`).join(";") +
+      ps.map((p) => `${p.pane}:${p.focused}:${p.status}:${p.program?.id ?? ""}:${p.program?.key ?? ""}:${p.cwd ?? ""}:${p.title ?? ""}`).join(";") +
       `|${foc?.terminal ?? ""}:${foc?.pane ?? ""}`;
     const ageBucket = Math.floor(now / 30000);
     const ageTicked = ageBucket !== this.lastAgeTick;
@@ -645,7 +665,18 @@ export default class Spaces extends View {
 
   due(now, sp, ps) {
     const at = {};
-    for (const s of sp) at[s.id] = where(s, ps);
+    const spaceOf = {};
+    for (const s of sp) for (const t of s.tabs ?? []) spaceOf[t.id] = s;
+    for (const p of ps) {
+      if (!p.terminal || !spaceOf[p.tab]) continue;
+      at[p.pane] = rowKey(spaceOf[p.tab], p, ps);
+    }
+    // Keep each space's representative key: check() uses it for ide.branchBySpace.
+    const seen = new Set(Object.values(at));
+    for (const s of sp) {
+      const k = where(s, ps);
+      if (!seen.has(k)) at[`space:${s.id}`] = k;
+    }
     const keys = new Set(Object.values(at).filter((k) => JSON.parse(k)[1]));
     for (const k of Object.keys(this.git)) {
       if (!keys.has(k)) {
@@ -664,13 +695,11 @@ export default class Spaces extends View {
     const due = new Set([...keys].filter((k) => !(k in this.git)));
     for (const [id, k] of Object.entries(at)) if (this.at[id] && this.at[id] !== k && keys.has(k)) due.add(k);
     this.at = at;
-    const spaceOf = {};
-    for (const s of sp) for (const t of s.tabs ?? []) spaceOf[t.id] = s;
     const busy = {};
     for (const p of ps) {
       if (!p.terminal || !spaceOf[p.tab]) continue;
       busy[p.pane] = p.status === "working" || !(p.program?.shell || p.program?.agent);
-      if (this.busy[p.pane] && !busy[p.pane]) this.sameRepo(at[spaceOf[p.tab].id], keys).forEach((k) => due.add(k));
+      if (this.busy[p.pane] && !busy[p.pane]) this.sameRepo(at[p.pane], keys).forEach((k) => due.add(k));
     }
     this.busy = busy;
     for (const m of machines()) {
@@ -849,8 +878,24 @@ export default class Spaces extends View {
     });
   }
 
-  menu(w) {
-    openOverlay({ mod: "ide-space-menu", kind: "popup", width: 200, height: 260, props: { tab: "space", target: { id: w.id } } });
+  menu(w, item) {
+    const session = item
+      ? {
+          space: w.id,
+          tab: item.tabId,
+          pane: item.pane,
+          terminal: item.terminal,
+          cwd: item.cwd || null,
+          machine: w.machine ?? null,
+        }
+      : null;
+    openOverlay({
+      mod: "ide-space-menu",
+      kind: "popup",
+      width: 200,
+      height: 260,
+      props: { tab: "space", target: { id: w.id }, session },
+    });
   }
 
   buildFolderGroups(sp, ps, ag, terms, foc) {
@@ -869,28 +914,33 @@ export default class Spaces extends View {
 
     const groups = [];
     const byKey = new Map();
-
-    for (const w of visibleSpaces) {
-      const folderRaw = normPath(place(w, ps) || "");
-      const folderName = base(folderRaw) || w.name || "~";
-      const key = `${w.machine ?? ""}\0${folderRaw || w.id}`;
+    const terminalTerms = new Set();
+    const ensureGroup = (key, machine, folder, space) => {
       let grp = byKey.get(key);
       if (!grp) {
         grp = {
           key,
-          machine: w.machine ?? null,
-          name: folderName,
-          folderPath: folderRaw,
+          machine,
+          name: base(folder) || space?.name || "~",
+          folderPath: folder,
           branch: null,
           spaces: [],
-          primary: w,
+          primary: space,
           active: false,
           items: [],
         };
         byKey.set(key, grp);
         groups.push(grp);
       }
-      grp.spaces.push(w);
+      if (space && !grp.spaces.includes(space)) grp.spaces.push(space);
+      return grp;
+    };
+
+    // Pass 1: keep the old space order and give even an empty space a header.
+    for (const w of visibleSpaces) {
+      const folderRaw = normPath(place(w, ps) || "");
+      const key = gitKey(w.machine ?? null, folderRaw || w.id);
+      const grp = ensureGroup(key, w.machine ?? null, folderRaw, w);
       const wGit = this.git[where(w, ps)];
       const wBranch = (wGit?.branch && wGit.branch !== "(detached)" ? wGit.branch : null) || w.branch || null;
       if (w.active) {
@@ -900,25 +950,62 @@ export default class Spaces extends View {
       } else if (!grp.branch && wBranch) {
         grp.branch = wBranch;
       }
+    }
 
-      const tabIds = new Set((w.tabs ?? []).map((c) => c.id));
-      const tabPanes = ps.filter((p) => p.terminal && tabIds.has(p.tab));
-      for (const p of tabPanes) {
-        const tm = termByAddr.get(p.terminal);
-        const agInfo = agentByPane.get(p.pane);
-        const kind = detectKind(p, tm, agInfo);
-        if (!kind) continue;
+    // Collect one row per terminal: detected agents first, then plain shell sessions.
+    const tabToSpace = new Map();
+    for (const w of visibleSpaces) for (const t of w.tabs ?? []) if (!tabToSpace.has(t.id)) tabToSpace.set(t.id, w);
+    const byTerm = new Map();
+    for (const p of ps) {
+      if (!p.terminal) continue;
+      const w = tabToSpace.get(p.tab);
+      if (!w) continue;
+      const tm = termByAddr.get(p.terminal);
+      const agInfo = agentByPane.get(p.pane);
+      const kind = detectKind(p, tm, agInfo);
+      const terminalSession = !kind && isTerminalPane(p, tm);
+      if (!kind && !terminalSession) continue;
+      const score = (p.focused ? 2 : 0) + (w.active ? 1 : 0);
+      const prev = byTerm.get(p.terminal);
+      if (prev && prev.score >= score) continue;
+      byTerm.set(p.terminal, {
+        p,
+        w,
+        tm,
+        agInfo,
+        kind,
+        terminalSession,
+        score,
+        cwd: normPath(p.cwd || place(w, ps) || w.folder || ""),
+      });
+    }
 
-        const isFocused = Boolean(
-          w.active &&
-            (p.focused ||
-              (foc?.terminal && foc.terminal === p.terminal) ||
-              (foc?.agent && foc.agent === p.terminal)),
-        );
+    // Pass 2: a row belongs to the group of its own cwd, not its space's first pane.
+    for (const row of byTerm.values()) {
+      const { p, w, tm, agInfo, kind, terminalSession, cwd } = row;
+      const key = gitKey(w.machine ?? null, cwd || w.id);
+      const grp = ensureGroup(key, w.machine ?? null, cwd, w);
+      const g = this.git[key];
+      const rowBranch = (g?.branch && g.branch !== "(detached)" ? g.branch : null) || p.branch || w.branch || null;
+      if (w.active) {
+        grp.active = true;
+        grp.primary = w;
+        if (rowBranch) grp.branch = rowBranch;
+      } else if (!grp.branch && rowBranch) {
+        grp.branch = rowBranch;
+      }
+
+      const isFocused = Boolean(
+        w.active &&
+          (p.focused || (foc?.terminal && foc.terminal === p.terminal) || (foc?.agent && foc.agent === p.terminal)),
+      );
+      let status = "idle";
+      let age = "";
+      if (!terminalSession) {
         const probed = this.termAgent[p.terminal]?.status;
         const reported = agInfo?.status ?? p.status;
         const spinWorking = !reported && SPIN_TITLE.test(p.title || "");
-        let status =
+        status =
           probed && reported
             ? (rank[probed] ?? 0) >= (rank[reported] ?? 0)
               ? probed
@@ -937,41 +1024,69 @@ export default class Spaces extends View {
           this.changedDirty = true;
         }
         const changedAt = this.agentChanged[p.terminal]?.at ?? null;
-        const age = status === "idle" ? (isFocused ? "now" : changedAt ? formatAge(now - changedAt) : "") : "";
+        age = status === "idle" ? (isFocused ? "now" : changedAt ? formatAge(now - changedAt) : "") : "";
+      } else {
+        terminalTerms.add(p.terminal);
+      }
 
-        const meta = AGENT_META[kind];
-        const iconSpec = meta
+      const meta = AGENT_META[kind];
+      const iconSpec = terminalSession
+        ? { icon: "mods/workspace-chrome/terminal.svg", tint: true, color: null }
+        : meta
           ? { icon: meta.icon, tint: meta.tint, color: meta.color ?? null }
           : p.program?.icon
             ? { icon: p.program.icon, tint: Boolean(p.program.tint), color: null }
             : { icon: "icons/agent.svg", tint: true, color: null };
 
-        const cachedTitle = this.titleCache[p.terminal]?.title;
-        const cleanedOsc = cleanAgentTitle(p.title, kind, folderName);
-        const title =
-          (kind === "agy" ? cachedTitle : cleanedOsc || cachedTitle) ||
-          meta?.label ||
-          p.program?.name ||
-          "Agent";
+      const cachedTitle = this.titleCache[p.terminal]?.title;
+      const cleanedOsc = cleanAgentTitle(p.title, kind, base(cwd));
+      const title = terminalSession
+        ? terminalTitle(p, w, cwd)
+        : (kind === "agy" ? cachedTitle : cleanedOsc || cachedTitle) || meta?.label || p.program?.name || "Agent";
 
-        grp.items.push({
-          space: w,
-          pane: p.pane,
-          terminal: p.terminal,
-          kind,
-          title,
-          status,
-          age,
-          isFocused,
-          iconSpec,
-        });
+      grp.items.push({
+        space: w,
+        pane: p.pane,
+        terminal: p.terminal,
+        tabId: p.tab,
+        cwd,
+        kind,
+        title,
+        tip: [cwd, title, p.terminal].filter(Boolean).join(" · "),
+        status,
+        age,
+        isFocused,
+        iconSpec,
+        terminalSession,
+      });
+    }
+
+    // A space can span folders: keep only its most relevant header highlighted.
+    const activeSpace = sp.find((s) => s.active);
+    if (activeSpace) {
+      const candidates = groups.filter((g) => g.active && g.spaces.includes(activeSpace));
+      if (candidates.length > 1) {
+        const keep =
+          candidates.find((g) => g.items.some((it) => it.isFocused)) ||
+          candidates.find((g) => g.items.length) ||
+          candidates[0];
+        for (const g of candidates) if (g !== keep) g.active = false;
+      }
+    }
+    // Drop headers that were only pre-created and whose space now has rows elsewhere.
+    for (let i = groups.length - 1; i >= 0; i--) {
+      const g = groups[i];
+      if (g.items.length) continue;
+      if (g.spaces.every((s) => groups.some((o) => o !== g && o.items.some((it) => it.space === s)))) {
+        byKey.delete(g.key);
+        groups.splice(i, 1);
       }
     }
 
     // Prune vanished terminals from change-tracking map and persist if updated.
     const liveTerms = new Set(terms.map((tm) => tm.address));
     for (const k of Object.keys(this.agentChanged)) {
-      if (!liveTerms.has(k)) {
+      if (!liveTerms.has(k) || terminalTerms.has(k)) {
         delete this.agentChanged[k];
         this.changedDirty = true;
       }
@@ -1127,11 +1242,11 @@ export default class Spaces extends View {
       .cursor_pointer()
       .when(it.isFocused, (el) => el.bg(t.selected))
       .when(!it.isFocused, (el) => el.hover((s) => s.bg(t.hover)))
-      .tooltip(it.title)
+      .tooltip(it.tip || it.title)
       .on_click(() => run("pane.focus", { pane: it.pane }))
       .on_mouse_down("right", (_e, cx) => {
         cx.stop_propagation();
-        this.menu(it.space);
+        this.menu(it.space, it);
       })
       .child(
         div()
