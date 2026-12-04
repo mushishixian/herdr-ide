@@ -28,8 +28,21 @@ function items(p, git) {
     ["Rename", "space.rename", { id: tg.id }],
     ...(git ? [["New worktree", "worktree", { space: tg.id, action: "new" }], ["Open worktree", "worktree", { space: tg.id, action: "open" }]] : []),
     ...(git === "linked" ? [["Remove worktree", "worktree", { space: tg.id, action: "remove" }]] : []),
-    ["Close", "space.close", { id: tg.id, confirmed: true }],
+    // A session row closes only that session; the whole space closes from its header.
+    p.session ? ["Close session", "session.close", p.session] : ["Close", "space.close", { id: tg.id, confirmed: true }],
   ];
+}
+
+// Close one session: its pane when the tab has others, else its tab when the space has others.
+// Only a space's very last pane closes the space, and then herdr asks first (no confirmed).
+function closeSession(s) {
+  if (!s?.pane) return;
+  const space = spaces().find((x) => x.id === s.space);
+  const tabPanes = panes().filter((p) => p.tab === s.tab);
+  const otherTabs = (space?.tabs ?? []).filter((t) => t.id !== s.tab);
+  if (tabPanes.length > 1) run("pane.close", { pane: s.pane });
+  else if (otherTabs.length) run("tab.close", { id: s.tab, confirmed: true });
+  else if (space) run("space.close", { id: space.id });
 }
 
 // A new session is a tab in the same space and folder, placed right after the clicked session's tab.
@@ -88,6 +101,11 @@ export default class IdeSpaceMenu extends View {
     if (!it) return;
     if (it[1] === "session.new") {
       newSession(it[2]);
+      closeOverlay(p?.overlay);
+      return;
+    }
+    if (it[1] === "session.close") {
+      closeSession(it[2]);
       closeOverlay(p?.overlay);
       return;
     }
