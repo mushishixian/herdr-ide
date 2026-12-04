@@ -48,24 +48,37 @@ const normPath = (p) => String(p || "").replace(/[\\/]+$/, "");
 const base = (p) => normPath(p).split(/[\\/]/).pop() || "";
 const gitKey = (on, cwd) => JSON.stringify([on ?? null, normPath(cwd || "")]);
 const where = (s, ps) => gitKey(s.machine ?? null, place(s, ps));
-const rowKey = (s, p, ps) => gitKey(s.machine ?? null, p.cwd || place(s, ps) || s.folder || "");
+const rowKey = (s, p, ps, tcwd) => gitKey(s.machine ?? null, p.cwd || tcwd || place(s, ps) || s.folder || "");
 const EDITOR_RE = /\b(fresh|nvim|vim|emacs|helix|hx|zed|code)\b/i;
 
 // A pane with no recognised agent is still a session when it is a real terminal.
-function isTerminalPane(p, tm) {
-  if (!p.terminal) return false;
-  if (tm?.labels?.["ide.editor"] === "1") return false;
-  if (EDITOR_RE.test(`${p.program?.key || ""} ${p.program?.name || ""}`)) return false;
+function isTerminalPane(p, tm, editorPane) {
+  if (!p.terminal || p.mod) return false;
+  if (editorPane && p.pane === editorPane) return false;
+  const labels = tm?.labels ?? {};
+  if (labels["ide.editor"] === "1") return false;
+  if (labels["ide.fresh-ctx"] === "1" && !labels["ide.agent"] && !labels["ide.agent_session"]) return false;
+  if (/ — fresh$/i.test(p.title || "")) return false;
+  if (EDITOR_RE.test(`${p.program?.key || ""} ${p.program?.name || ""} ${tm?.foreground?.name || ""}`)) return false;
   return p.program?.shell === true || p.program?.key === "program" || !p.program;
 }
 
-function terminalTitle(p, w, cwd) {
+function terminalTitle(p, w) {
   const tab = (w.tabs ?? []).find((t) => t.id === p.tab);
   let osc = cleanPrefix(p.title || "").trim();
-  if (/^[~/]|^[A-Za-z]:\\/.test(osc)) osc = "";
-  const named = tab?.named && tab.name && !/^\d+$/.test(String(tab.name)) ? String(tab.name) : "";
+  // Drop titles that are only noise: a path, user@host:path, a bare shell name, an .exe path,
+  // or the terminal's own address ("wsl/t33", "t10"), which is what a shell shows by default.
+  if (
+    /^[~/]|^[A-Za-z]:\\/.test(osc) ||
+    /^[^\s@]+@[^\s:]+:/.test(osc) ||
+    SHELL_RE.test(osc) ||
+    /\.exe$/i.test(osc) ||
+    osc === p.terminal ||
+    /^(?:[\w.-]+\/)?t\d[0-9a-z]*$/i.test(osc)
+  ) osc = "";
+  const named = tab?.named && tab.panes === 1 && tab.name && !/^\d+$/.test(String(tab.name)) ? String(tab.name) : "";
   const prog = p.program?.name && !SHELL_RE.test(String(p.program.name).trim()) ? String(p.program.name).trim() : "";
-  return osc || named || prog || base(cwd) || `Shell ${tab?.index ?? ""}`.trim() || "Terminal";
+  return p.name || osc || named || prog || "Terminal";
 }
 
 const FALLBACK = 60000;
@@ -381,6 +394,7 @@ export default class Spaces extends View {
     this.shown = new Set(spaces().map((s) => s.id));
     this.born = {};
     this.pressed = null;
+    this.pressedKey = null;
     this.over = null;
     this.scroll = ScrollHandle.new();
     this.activeAt = -1;
@@ -636,6 +650,7 @@ export default class Spaces extends View {
   }
 
   checkNew(cx) {
+    this.finishPendingSession();
     const now = Date.now();
     const sp = spaces();
     const ps = panes();
@@ -663,13 +678,30 @@ export default class Spaces extends View {
     if (changed || ageTicked || sp.some((s) => !this.shown.has(s.id))) cx.notify();
   }
 
+  finishPendingSession() {
+    const req = shared("ide.pendingSession");
+    if (!req) return;
+    const clear = () => setShared("ide.pendingSession", null);
+    if (Date.now() - (req.at ?? 0) > 5000) return clear();
+    const s = spaces().find((x) => x.id === req.space);
+    if (!s) return clear();
+    const before = new Set(req.before ?? []);
+    const fresh = (s.tabs ?? []).find((t) => !before.has(t.id));
+    if (!fresh) return;
+    const target = (s.tabs ?? []).find((t) => t.id === req.after);
+    if (target && fresh.index !== target.index + 1) run("tab.move", { id: fresh.id, index: target.index + 1 });
+    run("tab.select", { id: fresh.id });
+    clear();
+  }
+
   due(now, sp, ps) {
+    const termCwd = new Map(terminals().map((tm) => [tm.address, tm.cwd]));
     const at = {};
     const spaceOf = {};
     for (const s of sp) for (const t of s.tabs ?? []) spaceOf[t.id] = s;
     for (const p of ps) {
       if (!p.terminal || !spaceOf[p.tab]) continue;
-      at[p.pane] = rowKey(spaceOf[p.tab], p, ps);
+      at[p.pane] = rowKey(spaceOf[p.tab], p, ps, termCwd.get(p.terminal));
     }
     // Keep each space's representative key: check() uses it for ide.branchBySpace.
     const seen = new Set(Object.values(at));
@@ -956,6 +988,7 @@ export default class Spaces extends View {
     const tabToSpace = new Map();
     for (const w of visibleSpaces) for (const t of w.tabs ?? []) if (!tabToSpace.has(t.id)) tabToSpace.set(t.id, w);
     const byTerm = new Map();
+    const editorByTab = shared("ide.editor.paneByTab") ?? {};
     for (const p of ps) {
       if (!p.terminal) continue;
       const w = tabToSpace.get(p.tab);
@@ -963,7 +996,7 @@ export default class Spaces extends View {
       const tm = termByAddr.get(p.terminal);
       const agInfo = agentByPane.get(p.pane);
       const kind = detectKind(p, tm, agInfo);
-      const terminalSession = !kind && isTerminalPane(p, tm);
+      const terminalSession = !kind && isTerminalPane(p, tm, editorByTab[p.tab]);
       if (!kind && !terminalSession) continue;
       const score = (p.focused ? 2 : 0) + (w.active ? 1 : 0);
       const prev = byTerm.get(p.terminal);
@@ -976,7 +1009,7 @@ export default class Spaces extends View {
         kind,
         terminalSession,
         score,
-        cwd: normPath(p.cwd || place(w, ps) || w.folder || ""),
+        cwd: normPath(p.cwd || tm?.cwd || place(w, ps) || w.folder || ""),
       });
     }
 
@@ -1041,7 +1074,7 @@ export default class Spaces extends View {
       const cachedTitle = this.titleCache[p.terminal]?.title;
       const cleanedOsc = cleanAgentTitle(p.title, kind, base(cwd));
       const title = terminalSession
-        ? terminalTitle(p, w, cwd)
+        ? terminalTitle(p, w)
         : (kind === "agy" ? cachedTitle : cleanedOsc || cachedTitle) || meta?.label || p.program?.name || "Agent";
 
       grp.items.push({
@@ -1059,6 +1092,20 @@ export default class Spaces extends View {
         iconSpec,
         terminalSession,
       });
+    }
+
+    // Several plain shells in one folder would all read "Terminal": number the repeats.
+    for (const g of groups) {
+      const seen = new Map();
+      for (const it of g.items) {
+        if (!it.terminalSession) continue;
+        const n = (seen.get(it.title) ?? 0) + 1;
+        seen.set(it.title, n);
+        if (n > 1) {
+          it.title = `${it.title} ${n}`;
+          it.tip = [it.cwd, it.title, it.terminal].filter(Boolean).join(" · ");
+        }
+      }
     }
 
     // A space can span folders: keep only its most relevant header highlighted.
@@ -1110,13 +1157,14 @@ export default class Spaces extends View {
     const headerActive = grp.active && !hasFocusedItem;
     const fromIndex = this.pressed === null ? -1 : sp.findIndex((s) => s.id === this.pressed);
     const targetSpace = grp.primary;
-    const targetIndex = sp.findIndex((s) => s.id === targetSpace.id);
+    const anchor = grp.spaces[0] ?? targetSpace;
+    const targetIndex = sp.findIndex((s) => s.id === anchor.id);
 
     const tip = grp.folderPath ? (grp.branch ? `${grp.folderPath} (${grp.branch})` : grp.folderPath) : grp.branch;
     const header = h_flex()
       .relative()
-      .id(`space-grp-${targetSpace.id}`)
-      .h(28)
+      .id(`space-grp-${grp.key}`)
+      .h(27)
       .px(6)
       .gap(6)
       .flex_none()
@@ -1126,8 +1174,8 @@ export default class Spaces extends View {
       .when(Boolean(tip), (el) => el.tooltip(tip))
       .when(headerActive, (el) => el.bg(t.selected))
       .when(!headerActive, (el) => el.hover((s) => s.bg(t.hover)))
-      .when(this.pressed === targetSpace.id && this.over !== targetSpace.id, (el) => el.opacity(0.5))
-      .when(this.pressed !== null && this.over === targetSpace.id && this.pressed !== targetSpace.id, (el) =>
+      .when(this.pressedKey === grp.key && this.over !== grp.key, (el) => el.opacity(0.5))
+      .when(this.pressed !== null && this.over === grp.key && this.pressedKey !== grp.key && this.pressed !== anchor.id, (el) =>
         el.child(
           div()
             .absolute()
@@ -1141,24 +1189,35 @@ export default class Spaces extends View {
       )
       .on_mouse_down("left", () => {
         this.pressed = targetSpace.id;
-        this.over = targetSpace.id;
+        this.pressedKey = grp.key;
+        this.over = grp.key;
       })
-      .on_mouse_move((_e, cx) => {
+      .on_mouse_move((e, cx) => {
+        if (this.pressed === null) return;
+        if (e.pressed_button !== "left") {
+          this.pressed = null;
+          this.pressedKey = null;
+          this.over = null;
+          cx.notify();
+          return;
+        }
         const source = sp.find((s) => s.id === this.pressed);
-        const over = source && (source.machine ?? null) === grp.machine ? targetSpace.id : null;
-        if (this.pressed !== null && this.over !== over) {
+        const over = source && (source.machine ?? null) === grp.machine ? grp.key : null;
+        if (this.over !== over) {
           this.over = over;
           cx.notify();
         }
       })
       .on_mouse_up("left", (_e, cx) => {
         const from = this.pressed;
+        const fromKey = this.pressedKey;
         const over = this.over;
         this.pressed = null;
+        this.pressedKey = null;
         this.over = null;
-        if (from !== null && over === targetSpace.id && from !== targetSpace.id) {
+        if (from !== null && over === grp.key && fromKey !== grp.key && from !== anchor.id) {
           if (targetIndex !== -1) run("space.move", { id: from, index: targetIndex + 1 });
-        } else if (from === targetSpace.id) {
+        } else if (fromKey === grp.key) {
           run("space.select", { id: targetSpace.id });
         }
         cx.notify();
@@ -1233,7 +1292,7 @@ export default class Spaces extends View {
 
     return h_flex()
       .id(`sp-ag-${it.pane}`)
-      .h(28)
+      .h(27)
       .px(6)
       .gap(5)
       .flex_none()
@@ -1252,10 +1311,10 @@ export default class Spaces extends View {
         div()
           .relative()
           .w(16)
-          .h(28)
+          .h(27)
           .flex_none()
-          .child(div().absolute().left(7).top(0).w(9).h(15).border_l(1).border_b(1).rounded_bl(5).border_color(lineColor))
-          .when(!isLast, (el) => el.child(div().absolute().left(7).top(11).bottom(0).w(1).border_l(1).border_color(lineColor))),
+          .child(div().absolute().left(7).top(-1).w(9).h(15).border_l(1).border_b(1).rounded_bl(5).border_color(lineColor))
+          .when(!isLast, (el) => el.child(div().absolute().left(7).top(11).bottom(-1).w(1).border_l(1).border_color(lineColor))),
       )
       .child(pic)
       .child(
@@ -1458,7 +1517,7 @@ export default class Spaces extends View {
         .on_click(() => run("space.new", { machine: m ?? "" }))
         .on_mouse_down("right", (_e, cx) => {
           cx.stop_propagation();
-          run("space.new", { machine: m ?? "" });
+          openOverlay({ mod: "ide-space-menu", kind: "popup", width: 260, height: 72, props: { tab: "blank", machine: m ?? "" } });
         })
         .child(svg("mods/workspace-chrome/plus.svg").size(12))
         .child("New space there");
@@ -1585,7 +1644,7 @@ export default class Spaces extends View {
         v_flex()
           .flex_1()
           .min_h(0)
-          .gap(0)
+          .gap(1)
           .px(collapsed ? 0 : 6)
           .pb(8)
           .overflow_y_scrollbar()
@@ -1599,6 +1658,8 @@ export default class Spaces extends View {
           })
           .on_mouse_up("left", (_e, cx) => {
             this.pressed = null;
+            this.pressedKey = null;
+            this.over = null;
             cx.notify();
           })
           .on_mouse_down("right", (_e, cx) => {

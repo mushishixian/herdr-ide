@@ -3,7 +3,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, setShared } from "herdr";
 
 function place(s) {
   const tabs = new Set((s.tabs ?? []).map((c) => c.id));
@@ -32,24 +32,24 @@ function items(p, git) {
   ];
 }
 
-// A new session is a tab in the same space: same folder, inserted right below the clicked row.
-async function newSession(p, args) {
-  const spaceId = p?.target?.id || args?.space;
-  if (!spaceId || !args?.tab) return;
-  const tabsOf = () => spaces().find((s) => s.id === spaceId)?.tabs ?? [];
-  const before = new Set(tabsOf().map((t) => t.id));
-  if (!before.has(args.tab)) return;
-  const folder = args.cwd || place(spaces().find((s) => s.id === spaceId));
-  run("tab.new", { space: spaceId, folder, focus: false });
-  const tick = () => new Promise((r) => (typeof setTimeout === "function" ? setTimeout(r, 50) : r()));
-  let fresh = null;
-  for (let i = 0; i < 3 && !fresh; i++) {
-    fresh = tabsOf().find((t) => !before.has(t.id)) || null;
-    if (!fresh) await tick();
+// A new session is a tab in the same space and folder, placed right after the clicked session's tab.
+// Commands apply when run() returns, so the new tab is normally visible at once; if not, spaces-ide
+// finishes the move from ide.pendingSession.
+function newSession(args) {
+  const spaceOf = () => spaces().find((s) => s.id === args?.space);
+  const space = spaceOf();
+  if (!space) return;
+  const before = (space.tabs ?? []).map((t) => t.id);
+  const folder = args.cwd || place(space);
+  run("tab.new", { space: space.id, ...(folder ? { folder } : {}), focus: false });
+  const now = spaceOf();
+  const fresh = (now?.tabs ?? []).find((t) => !before.includes(t.id));
+  if (!fresh) {
+    setShared("ide.pendingSession", { space: space.id, after: args.tab ?? null, before, at: Date.now() });
+    return;
   }
-  if (!fresh) return; // created, but no id to move: leave it at the end rather than guessing
-  const target = tabsOf().find((t) => t.id === args.tab);
-  if (target) run("tab.move", { id: fresh.id, index: target.index + 1 });
+  const target = (now.tabs ?? []).find((t) => t.id === args.tab);
+  if (target && fresh.index !== target.index + 1) run("tab.move", { id: fresh.id, index: target.index + 1 });
   run("tab.select", { id: fresh.id });
 }
 
@@ -76,7 +76,7 @@ export default class IdeSpaceMenu extends View {
     const folder = p?.session?.cwd || (space && place(space));
     if (folder) {
       cx.spawn(async (cx2) => {
-        this.git = await checkout(folder, space.machine).catch(() => null);
+        this.git = await checkout(folder, space?.machine ?? p?.session?.machine ?? null).catch(() => null);
         cx2.notify();
       });
     }
@@ -86,10 +86,13 @@ export default class IdeSpaceMenu extends View {
     const p = props();
     const it = items(p, this.git)[i];
     if (!it) return;
-    closeOverlay(p?.overlay);
     if (it[1] === "session.new") {
-      newSession(p, it[2]);
-    } else if (it[1] === "worktree") {
+      newSession(it[2]);
+      closeOverlay(p?.overlay);
+      return;
+    }
+    closeOverlay(p?.overlay);
+    if (it[1] === "worktree") {
       openOverlay({
         mod: "worktree",
         kind: "dialog",
