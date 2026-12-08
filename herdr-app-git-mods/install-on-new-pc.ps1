@@ -32,6 +32,13 @@ foreach ($m in @("terminals-bar-git", "spaces-ide")) {
 # 2. Deploy all custom mods
 & (Join-Path $repoRoot "deploy.ps1")
 
+# 2b. Register the "Herdr" toast identity so native notifications show the app name/icon
+try {
+  & (Join-Path $repoRoot "register-toast-aumid.ps1")
+} catch {
+  Write-Warning "Toast identity registration failed: $_"
+}
+
 # 3. Restore all layouts & configuration files (including ai-commit.json & ide-settings.json)
 $bundleFiles = @(
   "ai-commit.json",

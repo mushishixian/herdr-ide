@@ -2055,7 +2055,7 @@ function saveAgentSessionBackup(entry) {
   const key = `${entry.spaceId}:${entry.cwd || ""}`;
   const all = { ...(shared("ide.agent.sessions") ?? {}) };
   const prev = all[key];
-  if (prev && prev.sessionId === entry.sessionId && prev.cmd === entry.cmd && prev.terminal === entry.terminal) return;
+  if (prev && prev.sessionId === entry.sessionId && prev.cmd === entry.cmd && prev.terminal === entry.terminal && prev.title === entry.title) return;
   all[key] = entry;
   setShared("ide.agent.sessions", all);
   try {
@@ -2159,6 +2159,7 @@ async function syncAgentSessions(cx) {
           sessionId,
           cmd,
           cwd: item.cwd,
+          title: item.pane?.title || null,
           updatedAt: Date.now(),
         });
       }

@@ -930,6 +930,30 @@ export default class Spaces extends View {
     });
   }
 
+  // Last session hint for an idle terminal: matches a saved agent session by
+  // space+cwd (most meaningful), then tab, then terminal address (useful only
+  // when herdr-core kept its addresses). Dimmed icon only; never a status.
+  cachedAgentFor(p, w, cwd, saved, used) {
+    const now = Date.now();
+    const cwdN = normPath(cwd || "");
+    const fresh = saved.filter(
+      (e) =>
+        e && typeof e === "object" && e.kind && e.sessionId &&
+        typeof e.updatedAt === "number" && now - e.updatedAt <= 30 * 86400000 &&
+        !used.has(e),
+    );
+    if (!fresh.length) return null;
+    const pick = (list) => list.find((e) => !used.has(e)) ?? null;
+    const hit =
+      (cwdN ? pick(fresh.filter((e) => e.spaceId === w.id && normPath(e.cwd || "") === cwdN)) : null) ||
+      (cwdN ? pick(fresh.filter((e) => e.tabId === p.tab && normPath(e.cwd || "") === cwdN)) : null) ||
+      pick(fresh.filter((e) => e.terminal === p.terminal)) ||
+      pick(fresh.filter((e) => e.tabId === p.tab)) ||
+      null;
+    if (hit) used.add(hit);
+    return hit;
+  }
+
   buildFolderGroups(sp, ps, ag, terms, foc) {
     for (const w of sp) {
       if (!this.shown.has(w.id)) {
@@ -1014,6 +1038,12 @@ export default class Spaces extends View {
     }
 
     // Pass 2: a row belongs to the group of its own cwd, not its space's first pane.
+    const savedSessions = Object.values(shared("ide.agent.sessions") ?? {});
+    const sidTitles = new Map();
+    for (const v of Object.values(this.titleCache)) {
+      if (v?.sessionId && v.title && !sidTitles.has(v.sessionId)) sidTitles.set(v.sessionId, v.title);
+    }
+    const usedSaved = new Set();
     for (const row of byTerm.values()) {
       const { p, w, tm, agInfo, kind, terminalSession, cwd } = row;
       const key = gitKey(w.machine ?? null, cwd || w.id);
@@ -1063,8 +1093,15 @@ export default class Spaces extends View {
       }
 
       const meta = AGENT_META[kind];
+      const cachedAgent =
+        terminalSession && !this.termAgent[p.terminal] && tm?.labels?.["ide.agent_active"] !== "0"
+          ? this.cachedAgentFor(p, w, cwd, savedSessions, usedSaved)
+          : null;
+      const cachedMeta = cachedAgent ? AGENT_META[cachedAgent.kind] : null;
       const iconSpec = terminalSession
-        ? { icon: "mods/workspace-chrome/terminal.svg", tint: true, color: null }
+        ? cachedMeta
+          ? { icon: cachedMeta.icon, tint: cachedMeta.tint, color: cachedMeta.color ?? null, cached: true }
+          : { icon: "mods/workspace-chrome/terminal.svg", tint: true, color: null }
         : meta
           ? { icon: meta.icon, tint: meta.tint, color: meta.color ?? null }
           : p.program?.icon
@@ -1072,9 +1109,13 @@ export default class Spaces extends View {
             : { icon: "icons/agent.svg", tint: true, color: null };
 
       const cachedTitle = this.titleCache[p.terminal]?.title;
+      const cachedAgentTitle = cachedAgent
+        ? cleanAgentTitle(cachedAgent.title, cachedAgent.kind, base(cwd)) ||
+          (cachedAgent.sessionId ? sidTitles.get(cachedAgent.sessionId) : null)
+        : null;
       const cleanedOsc = cleanAgentTitle(p.title, kind, base(cwd));
       const title = terminalSession
-        ? terminalTitle(p, w)
+        ? cachedAgentTitle || terminalTitle(p, w)
         : (kind === "agy" ? cachedTitle : cleanedOsc || cachedTitle) || meta?.label || p.program?.name || "Agent";
 
       grp.items.push({
@@ -1085,7 +1126,14 @@ export default class Spaces extends View {
         cwd,
         kind,
         title,
-        tip: [cwd, title, p.terminal].filter(Boolean).join(" · "),
+        tip: [
+          cachedAgent ? `上次会话 · ${cachedMeta?.label || cachedAgent.kind}` : null,
+          cwd,
+          title,
+          p.terminal,
+        ]
+          .filter(Boolean)
+          .join(" · "),
         status,
         age,
         isFocused,
@@ -1263,10 +1311,11 @@ export default class Spaces extends View {
     const lineColor = t.input;
     const bright = it.isFocused || grp.active || it.status === "blocked";
     const spec = it.iconSpec;
-    const iconColor = spec.color ?? (bright ? t.foreground : t.muted);
-    const pic = spec.tint
+    const iconColor = spec.cached ? t.dim : (spec.color ?? (bright ? t.foreground : t.muted));
+    const picInner = spec.tint
       ? svg(spec.icon).size(14).flex_none().text_color(iconColor)
       : image(spec.icon).w(14).h(14).flex_none();
+    const pic = spec.cached ? div().flex_none().opacity(0.5).child(picInner) : picInner;
 
     let tailEl = null;
     if (it.status === "working") {

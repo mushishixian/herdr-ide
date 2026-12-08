@@ -1,13 +1,51 @@
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { props, closeOverlay, run, theme } from "herdr";
+import { props, closeOverlay, run, theme, exec, window, checking } from "herdr";
 
 const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
+
+// Fire a native Windows toast when the Herdr window isn't being looked at,
+// so notifications are not missed (sound alone). The in-app toast stays as-is.
+// Rate-limited and deduped per notification; pure fire-and-forget.
+let lastNativeSig = "";
+let lastNativeAt = 0;
+const psQuote = (s) => "'" + String(s ?? "").replace(/'/g, "''") + "'";
+
+function fireNativeToast(title, body) {
+  const w = window();
+  if (!w || w.platform !== "windows") return;
+  if (w.active && w.visible) return; // user is looking at Herdr
+  const now = Date.now();
+  const sig = `${title}|${body}`;
+  if (sig === lastNativeSig && now - lastNativeAt < 5000) return;
+  if (now - lastNativeAt < 1500) return;
+  lastNativeSig = sig;
+  lastNativeAt = now;
+  const script = [
+    "[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]",
+    "[void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]",
+    "$x = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)",
+    "$t = $x.GetElementsByTagName('text')",
+    "$null = $t.Item(0).AppendChild($x.CreateTextNode(" + psQuote(title) + "))",
+    "$null = $t.Item(1).AppendChild($x.CreateTextNode(" + psQuote(body) + "))",
+    "$toast = [Windows.UI.Notifications.ToastNotification]::new($x)",
+    "try { [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Herdr').Show($toast) } catch { [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show($toast) }",
+    "Start-Sleep -Milliseconds 400",
+  ].join("; ");
+  exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], { timeout: 8000 }).catch(() => {});
+}
+
 
 export default class IdeToast extends View {
   render() {
     const t = theme();
     const p = props() ?? {};
+    if (!checking()) {
+      fireNativeToast(
+        p.title || "Herdr",
+        String(p.body ?? "").replace(/\s*\n\s*/g, " · ").slice(0, 200),
+      );
+    }
     const login = /^([a-z0-9][a-z0-9_.-]{0,31}) needs login; run hc machine login \1$/.exec(p.body ?? "");
     const command = login ? `hc machine login ${login[1]}` : null;
     const isCommit = /commit/i.test(p.title ?? "");
