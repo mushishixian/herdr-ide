@@ -1208,8 +1208,12 @@ export default class IdeSidebar extends View {
     const multiSel = this.sel.size > 1 && this.sel.has(path);
     const targets = multiSel ? [...this.sel] : [path];
     const items = [];
-    if (!entry.dir && !multiSel) {
-      items.push({ id: "open", label: "Open in Editor", hint: "Enter" });
+    if (!multiSel) {
+      if (!entry.dir) items.push({ id: "open", label: "Open in Editor", hint: "Enter" });
+      items.push({
+        id: "reveal_os",
+        label: "Open in File Explorer",
+      });
       items.push({ sep: true });
     }
     items.push({ id: "new_file", label: "New File…" });
@@ -1273,6 +1277,7 @@ export default class IdeSidebar extends View {
     }
     items.push({ id: "open", label: "Open in Editor" });
     if (!conflict) items.push({ id: "diff", label: "View Diff" });
+    items.push({ id: "reveal_os", label: "Open in File Explorer" });
     items.push({ sep: true });
     if (staged) {
       items.push({ id: "unstage", label: "Unstage Changes" });
@@ -1396,6 +1401,7 @@ export default class IdeSidebar extends View {
     if (act.id === "refresh") return this.refresh(cx, { force: true });
 
     if (act.id === "open") return this.openFile(path, 1, cx);
+    if (act.id === "reveal_os") return this.revealInOsFileManager(path, Boolean(p.dir), cx);
     if (act.id === "diff") return this.showDiff(path, Boolean(p.staged), Boolean(p.untracked || p.status === "?"), cx);
     if (act.id === "resolve") {
       return openOverlay({ mod: "merge-editor", kind: "popup", at: "top", offset: 24, width: 0.76, height: 0.90, props: { file: path } });
@@ -1516,6 +1522,47 @@ export default class IdeSidebar extends View {
         this.syncLabel = null;
         cx.notify();
       }
+    });
+  }
+
+  // Open the OS file manager at the entry: a file's containing folder
+  // with the file selected, a folder itself. Remote (WSL) paths are
+  // translated to their Windows drive/UNC form (same conversion as
+  // openExternalEditor) and opened locally.
+  revealInOsFileManager(relPath, isDir, cx) {
+    const base = this.root || this.cwd;
+    if (!base || !relPath) return;
+    const abs = /^(?:[A-Za-z]:[\\/]|\/)/.test(relPath)
+      ? relPath
+      : `${String(base).replace(/[\\/]+$/, "")}/${relPath}`;
+    const platform = win()?.platform;
+    cx.spawn(async () => {
+      try {
+        if (this.on) {
+          if (platform === "windows" || !platform) {
+            const winPath =
+              abs.startsWith("/mnt/") && abs[5]
+                ? `${abs[5].toUpperCase()}:${abs.slice(6).replace(/\//g, "\\")}`
+                : `\\\\wsl.localhost\\ubuntu${abs.replace(/\//g, "\\")}`;
+            await exec("explorer.exe", [isDir ? winPath : `/select,${winPath}`], {}).catch(() => {});
+            return;
+          }
+          const target = isDir ? abs : abs.slice(0, abs.lastIndexOf("/")) || "/";
+          await exec("xdg-open", [target], { on: this.on }).catch(() => {});
+          return;
+        }
+        if (platform === "darwin") {
+          await exec("open", isDir ? [abs] : ["-R", abs], {}).catch(() => {});
+          return;
+        }
+        if (platform === "windows" || !platform) {
+          const winPath = abs.replace(/\//g, "\\");
+          await exec("explorer.exe", [isDir ? winPath : `/select,${winPath}`], {}).catch(() => {});
+          return;
+        }
+        const target = isDir ? abs : abs.slice(0, abs.lastIndexOf("/")) || "/";
+        await exec("xdg-open", [target], {}).catch(() => {});
+      } catch {}
     });
   }
 
