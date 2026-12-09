@@ -187,6 +187,13 @@ Deploy-Mod "ide-recent" @{
   overlay = @{ kind = "popup"; at = "top"; offset = 32; width = 560; height = 420 }
 } $rcCode
 
+# Space/session switcher popup (Ctrl+Alt+E)
+$ssCode = Bundle-WithCommon "src\space-session.js"
+Deploy-Mod "space-session" @{
+  place = "none"; title = "Switch Space / Session"
+  overlay = @{ kind = "popup"; at = "top"; offset = 32; width = 560; height = 720 }
+} $ssCode
+
 # 9. Git status bar (embedded by layoutside.json; mod.json keeps it from docking on its own)
 $gsCode = [System.IO.File]::ReadAllText((Join-Path $repoRoot "mods\git-status\main.js"), $utf8NoBom)
 Deploy-Mod "git-status" @{ place = "none"; title = "Git Status" } $gsCode

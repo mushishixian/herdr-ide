@@ -1,11 +1,11 @@
 // Recent projects for one machine (opened from a machine row in spaces-ide).
 // The list is recorded and persisted by spaces-ide (localStorage
 // "spaces.recentProjects"); it arrives here through overlay props.
-// Click (or Enter) switches to the open space at that folder, or opens a new
-// space there. ↑/↓ select, Esc closes.
+// Typing filters the list; click (or Enter) switches to the open space at
+// that folder, or opens a new space there. ↑/↓ select, Esc closes.
 
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { run, props, closeOverlay, theme, spaces, panes } from "herdr";
 
 const H = 30;
@@ -36,11 +36,27 @@ export default class RecentProjects extends View {
     this.at = 0;
     this.scroll = 0;
     this.handle = cx.focus_handle();
+    this.query = "";
+    this.input = InputState.new({ placeholder: "搜索最近项目…" });
+    this.input.on("change", (_e, cx) => {
+      this.query = this.input.value();
+      this.at = 0;
+      this.scroll = 0;
+      cx.notify();
+    });
+    this.input.on("submit", (_e, cx) => this.open(this.at, cx));
     this.handle.focus();
+    this.input.focus();
+  }
+
+  filtered() {
+    const q = (this.query ?? "").trim().toLowerCase();
+    if (!q) return this.items;
+    return this.items.filter((it) => `${it.name || ""} ${it.folder || ""}`.toLowerCase().includes(q));
   }
 
   open(i, cx) {
-    const it = this.items[i];
+    const it = this.filtered()[i];
     if (!it) return;
     closeOverlay(props()?.overlay);
     const hit = spaces().find(
@@ -54,10 +70,11 @@ export default class RecentProjects extends View {
   render() {
     const t = theme();
     const machine = props()?.machine ?? null;
-    const list = this.items;
+    const list = this.filtered();
     const viewH = Math.max(1, Math.min(12, list.length || 1)) * H;
     const total = list.length * H;
     const maxScroll = Math.max(0, total - viewH);
+    this.at = Math.min(this.at, Math.max(0, list.length - 1));
     this.scroll = Math.max(0, Math.min(this.scroll, maxScroll));
     if (list.length) {
       const top = this.at * H;
@@ -113,7 +130,19 @@ export default class RecentProjects extends View {
           .when(Boolean(machine), (el) =>
             el.child(div().px(6).py(2).rounded(4).bg(t.hover).text_size(11).text_color(t.muted).child(machine)),
           )
-          .child(div().flex_1())
+          .child(
+            h_flex()
+              .flex_1()
+              .h(34)
+              .px(10)
+              .gap(8)
+              .items_center()
+              .rounded(8)
+              .border_1()
+              .border_color(t.accent)
+              .bg(t.background)
+              .child(Input.new(this.input).flex_1().h_full().text_size(12.5).text_color(t.foreground)),
+          )
           .child(
             div()
               .id("rp-esc")
@@ -146,7 +175,7 @@ export default class RecentProjects extends View {
               .children(
                 list.length
                   ? list.map(row).filter(Boolean)
-                  : [div().px(10).py(10).text_size(12).text_color(t.dim).child("还没有最近项目 — 打开一个 space 后再来看看。")],
+                  : [div().px(10).py(10).text_size(12).text_color(t.dim).child(this.query.trim() ? `没有匹配「${this.query.trim()}」的项目。` : "还没有最近项目 — 打开一个 space 后再来看看。")],
               ),
           ),
       )
@@ -156,7 +185,7 @@ export default class RecentProjects extends View {
           .gap(8)
           .text_size(11)
           .text_color(t.dim)
-          .child(div().flex_1().truncate().child("↑↓ 选择 · Enter 打开 · Esc 关闭"))
+          .child(div().flex_1().truncate().child("输入过滤 · ↑↓ 选择 · Enter 打开 · Esc 关闭"))
           .when(list.length > 0, (el) => el.child(div().flex_none().child(`${list.length} 个项目`))),
       );
   }
