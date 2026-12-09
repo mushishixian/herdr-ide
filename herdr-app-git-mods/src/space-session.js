@@ -1,7 +1,8 @@
 // Space/session switcher popup (ctrl-alt-e): grouped exactly like the
 // spaces rail — spaces sharing machine + representative folder merge into
-// one group, pane rows belong to the group of their own cwd, Fresh editor
-// panes filtered out. Filterable by typing; space rows carry the group's
+// one group, pane rows belong to the group of their own cwd, agent panes
+// only (bottom terminals, plain shells, Fresh filtered out). Filterable by typing;
+// space rows carry the group's
 // live status and git branch. Enter/click on a space row switches to it;
 // on a terminal row it switches space (when needed) and focuses that pane.
 import { View, div, svg, image } from "gpui-kit";
@@ -91,8 +92,15 @@ export default class SpaceSession extends View {
     }
 
     // Pass 2: rows by terminal (deduped), grouped by their own cwd key.
+    // Agent panes only — an agent running inside a terminal pane counts;
+    // bottom-dock terminals (ide.bottom-space, set when the bottom
+    // terminal is created), remembered bottom addresses, plain shells
+    // and Fresh editor panes are not sessions and stay out.
     const tabToSpace = new Map();
     for (const w of sp) for (const t of w.tabs ?? []) if (!tabToSpace.has(t.id)) tabToSpace.set(t.id, w);
+    const bottomTerms = new Set(
+      Object.values(shared("ide.bottomTerm.bySpace") ?? {}).flatMap((a) => [a, String(a).split("/").pop()]),
+    );
     const byTerm = new Map();
     for (const p of ps) {
       if (!p.terminal || p.mod) continue;
@@ -104,6 +112,18 @@ export default class SpaceSession extends View {
       if (labels["ide.editor"] === "1") continue;
       if (labels["ide.fresh-ctx"] === "1" && !labels["ide.agent"] && !labels["ide.agent_session"]) continue;
       if (/fresh/i.test(`${p.program?.id || ""} ${p.program?.name || ""}`)) continue;
+      if (labels["ide.bottom-space"] || labels["ide.bottom-for"] || bottomTerms.has(p.terminal)) continue;
+      const progFields = `${p.program?.key || ""} ${p.program?.id || ""} ${p.program?.name || ""}`;
+      const progHit = /\b(claude|codex|agy|antigravity|gemini|cmdc|command[- ]code|codebuddy|cbc|opencode|cursor|copilot|pi|omp|goose|dsh|aider)\b/i.test(progFields);
+      const titleHit = /\b(claude|codex|agy|antigravity|gemini|cmdc|command[- ]code|codebuddy|opencode|cursor|copilot|aider)\b/i.test(p.title || "");
+      // Positive evidence required: being listed by agents() alone is not
+      // enough (fresh bottom shells get listed transiently before their
+      // program settles as a plain shell).
+      const isAgentPane = p.program?.agent === true || progHit || titleHit;
+      if (!isAgentPane) continue;
+      // A plain shell in the foreground (bottom utility terminals) is not
+      // a session even when the core lists it among agents.
+      if (p.program?.shell && !progHit && !titleHit) continue;
       const score = (p.focused ? 2 : 0) + (w.active ? 1 : 0);
       const prev = byTerm.get(p.terminal);
       if (prev && prev.score >= score) continue;

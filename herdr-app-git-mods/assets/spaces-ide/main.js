@@ -56,6 +56,7 @@ function isTerminalPane(p, tm, editorPane) {
   if (!p.terminal || p.mod) return false;
   if (editorPane && p.pane === editorPane) return false;
   const labels = tm?.labels ?? {};
+  if (labels["ide.bottom-space"] || labels["ide.bottom-for"]) return false;
   if (labels["ide.editor"] === "1") return false;
   if (labels["ide.fresh-ctx"] === "1" && !labels["ide.agent"] && !labels["ide.agent_session"]) return false;
   if (/ — fresh$/i.test(p.title || "")) return false;
@@ -1076,11 +1077,18 @@ export default class Spaces extends View {
     for (const w of visibleSpaces) for (const t of w.tabs ?? []) if (!tabToSpace.has(t.id)) tabToSpace.set(t.id, w);
     const byTerm = new Map();
     const editorByTab = shared("ide.editor.paneByTab") ?? {};
+    // Bottom-dock utility terminals are not sessions, however they were
+    // created: match their label and the remembered per-space address.
+    const bottomTerms = new Set(
+      Object.values(shared("ide.bottomTerm.bySpace") ?? {}).flatMap((a) => [a, String(a).split("/").pop()]),
+    );
     for (const p of ps) {
       if (!p.terminal) continue;
       const w = tabToSpace.get(p.tab);
       if (!w) continue;
       const tm = termByAddr.get(p.terminal);
+      const labels = tm?.labels ?? {};
+      if (labels["ide.bottom-space"] || labels["ide.bottom-for"] || bottomTerms.has(p.terminal)) continue;
       const agInfo = agentByPane.get(p.pane);
       const kind = detectKind(p, tm, agInfo);
       const terminalSession = !kind && isTerminalPane(p, tm, editorByTab[p.tab]);

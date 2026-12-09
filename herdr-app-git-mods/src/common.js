@@ -424,7 +424,10 @@ function pickEditorPanes(tabPanes, trackedId, cfg, termsByAddr, spawning) {
 }
 
 function findNonEditorTerminal(tabPanes, trackedId, termsByAddr) {
-  const isNotBottom = (p) => !p.terminal || !termsByAddr?.get(p.terminal)?.labels?.["ide.bottom-for"];
+  const isNotBottom = (p) => {
+    const l = p.terminal ? termsByAddr?.get(p.terminal)?.labels : null;
+    return !p.terminal || !(l?.["ide.bottom-space"] || l?.["ide.bottom-for"]);
+  };
   return (
     tabPanes.find((p) => p.terminal && isNotBottom(p) && !isEditorPane(p, trackedId, termsByAddr)) ??
     tabPanes.find((p) => p.terminal && !isEditorPane(p, trackedId, termsByAddr)) ??
@@ -2244,7 +2247,11 @@ async function sendSelectionToAgent(cx) {
   const activeTab = space?.active_tab ?? spacePanes.find((p) => p.focused)?.tab ?? spacePanes[0]?.tab;
   const tabPanes = activeTab ? spacePanes.filter((p) => p.tab === activeTab) : spacePanes;
   const nonEd = tabPanes.filter(
-    (p) => p.terminal && !isEditorPane(p, trackedEdId, termsByAddr) && !termsByAddr.get(p.terminal)?.labels?.["ide.bottom-for"],
+    (p) =>
+      p.terminal &&
+      !isEditorPane(p, trackedEdId, termsByAddr) &&
+      !termsByAddr.get(p.terminal)?.labels?.["ide.bottom-space"] &&
+      !termsByAddr.get(p.terminal)?.labels?.["ide.bottom-for"],
   );
 
   let target = null;
