@@ -425,6 +425,16 @@ export default class Spaces extends View {
         }
       }
     } catch {}
+    // Recent projects: folders of the spaces you switch to, newest first.
+    // Stored in localStorage so the list survives app restarts.
+    this.recentProjects = [];
+    this.recentSeeded = false;
+    try {
+      const savedRecent = JSON.parse(localStorage.getItem("spaces.recentProjects") ?? "[]");
+      if (Array.isArray(savedRecent)) {
+        this.recentProjects = savedRecent.filter((e) => e && typeof e.folder === "string" && e.folder);
+      }
+    } catch {}
     if (checking()) return;
     this.refreshMachines(cx);
     cx.timer.every(15000, (cx2) => this.refreshMachines(cx2));
@@ -654,6 +664,7 @@ export default class Spaces extends View {
     const now = Date.now();
     const sp = spaces();
     const ps = panes();
+    this.recordRecent(sp, ps);
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
     const due = this.due(now, sp, ps);
     const dirtySeq = shared("ide.git.dirtySeq") ?? 0;
@@ -751,6 +762,58 @@ export default class Spaces extends View {
   sameRepo(key, keys) {
     const repo = this.git[key]?.repo;
     return [key, ...(repo ? [...keys].filter((k) => this.git[k]?.repo === repo) : [])];
+  }
+
+  // Keep the newest project first; switching to a space moves its folder to
+  // the top. Seeds once from ide.ws.history (written by the IDE sidebar) when
+  // nothing is stored yet, so the list is not empty on first use.
+  recordRecent(sp, ps) {
+    if (!this.recentProjects.length && !this.recentSeeded) {
+      const hist = shared("ide.ws.history") ?? {};
+      const seeded = Object.values(hist)
+        .filter((e) => e && typeof e.cwd === "string" && e.cwd)
+        .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+        .slice(0, 20)
+        .map((e) => ({ machine: e.machine ?? null, folder: normPath(e.cwd), name: e.spaceName || base(e.cwd), at: e.updatedAt ?? 0 }));
+      if (seeded.length) {
+        this.recentProjects = seeded;
+        this.recentSeeded = true;
+        this.persistRecent();
+        return;
+      }
+    }
+    const active = sp.find((s) => s.active);
+    if (!active) return;
+    const folder = normPath(place(active, ps) || active.folder || "");
+    if (!folder) return;
+    const machine = active.machine ?? null;
+    const key = `${machine ?? ""}|${folder}`;
+    const top = this.recentProjects[0];
+    if (top && `${top.machine ?? ""}|${top.folder}` === key && top.name === (base(folder) || active.name || folder)) return;
+    const next = [
+      { machine, folder, name: base(folder) || active.name || folder, at: Date.now() },
+      ...this.recentProjects.filter((e) => `${e.machine ?? ""}|${e.folder}` !== key),
+    ].slice(0, 20);
+    this.recentProjects = next;
+    this.persistRecent();
+  }
+
+  persistRecent() {
+    try {
+      localStorage.setItem("spaces.recentProjects", JSON.stringify(this.recentProjects));
+    } catch {}
+  }
+
+  openRecent(machine) {
+    const m = machine ?? null;
+    const items = this.recentProjects.filter((e) => (e.machine ?? null) === m);
+    openOverlay({
+      mod: "recent-projects",
+      kind: "popup",
+      width: 560,
+      height: Math.min(600, 96 + Math.max(1, Math.min(items.length, 12)) * 30),
+      props: { machine: m, items },
+    });
   }
 
   refreshMachines(cx) {
@@ -1532,6 +1595,23 @@ export default class Spaces extends View {
                   })
                   .child(repair?.busy ? "Connecting…" : "Connect"),
               ),
+          ),
+        )
+        .when(connected, (el) =>
+          el.child(
+            div()
+              .id(`machine-recent-${m ?? "local"}`)
+              .flex_none()
+              .pl(1)
+              .pr(0)
+              .rounded(4)
+              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .tooltip("最近项目：打开或切换到最近用过的项目")
+              .on_click((_e, cx) => {
+                cx.stop_propagation();
+                this.openRecent(m ?? null);
+              })
+              .child(svg("mods/files/folder.svg").size(10).flex_none()),
           ),
         )
         .when(connected, (el) =>

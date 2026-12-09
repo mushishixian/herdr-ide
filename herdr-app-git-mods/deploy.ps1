@@ -203,6 +203,10 @@ Deploy-Mod "ide-pane-header" @{ place = "none"; title = "Pane Header" } $phCode
 $smCode = [System.IO.File]::ReadAllText((Join-Path $repoRoot "mods\ide-space-menu\main.js"), $utf8NoBom)
 Deploy-Mod "ide-space-menu" @{ place = "none" } $smCode
 
+# 11c. Recent projects popup (opened from a machine row in spaces-ide)
+$rpCode = [System.IO.File]::ReadAllText((Join-Path $repoRoot "mods\recent-projects\main.js"), $utf8NoBom)
+Deploy-Mod "recent-projects" @{ place = "none"; title = "Recent Projects" } $rpCode
+
 # 12. Layout root keys ("terminal_menu", "link_handlers") (text edit, idempotent; no JSON rewrite)
 function Set-LayoutRootKey($path, $key, $jsonLiteral) {
   if (-not (Test-Path $path)) { return }
