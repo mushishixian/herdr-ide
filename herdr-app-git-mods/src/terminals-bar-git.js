@@ -260,6 +260,7 @@ export default class TerminalsBarGit extends View {
               .child(pillBtn("tm-git-push", sync.ahead > 0 ? `↑${sync.ahead}` : "↑", sync.ahead > 0 ? `Push ${sync.ahead} outgoing commit(s) (Ctrl+Alt+K)` : "Git Push (Ctrl+Alt+K)", () => run("mod.open", { name: "git-push" }))),
           ),
       )
+      .child(pillBtn("tm-jenkins", "Jenkins", "触发 Jenkins 构建（当前项目）· 全部项目在侧栏右上角", () => run("ide-sidebar.jenkinsBuild")))
       .child(pillBtn("tm-quick-open", "Files", "Quick Open (Ctrl+Q)", () => run("mod.open", { name: "quick-open" })))
       .child(
         own(div())

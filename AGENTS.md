@@ -79,6 +79,7 @@ cd herdr-app-git-mods
 - **space 的 ahead/behind** 由 `ide.git.dirtySeq` 即时刷新：push/pull/commit/保存后 `common.js` 的 `bumpGitDirty()` 递增，`spaces-ide` 每 250ms 检查。不要退回只靠 `watchFolder` + 60 秒兜底。
 - **agent 标签/重连在 `common.js: syncAgentSessions`**（横幅已删，不要加回横幅）：活着的 agent 探测出 sessionId 后打 `ide.agent*` 标签并备份到 `agent-sessions.json`；完全重启（herdr-core 重启、pane 只剩裸 shell）后，shell pid 与标签里不一致时，聚焦该 tab 才按 `ide.agent_cmd` 重连（设置 `autoResumeAgent`，默认开）。同 machine 全部 space 的 pane 都打标签，但重连只发生在 active tab（first-focus heal），不要改成全量重连——活跃 agent 检测不可靠时会出现两个 agent 并存。若要「已有 agent 时聚焦原 pane」，先和用户确认。
 - **opencode 的 sessionId 探测读 `~/.local/share/opencode/opencode.db` 的 `session_v2` 表**（opencode v2.5 起旧 `session` 表冻结在旧时间戳上、查它永远查不到，新装机可能连表都没有，代码按 `session_v2 → session` 兜底）：探测不到 = 没标签 = 完全重启后无从重连，症状是重启后 opencode 的 pane 全变回 `Terminal`，而走文件探测的 cmdc/codebuddy（`~/.commandcode/projects/*.jsonl`、`~/.codebuddy/sessions/<pid>.json`）不受影响。已丢的 session 都还在 v2 表里，手动在对应 cwd 跑 `opencode -s <id>`（或 `-c`）一次即可补上标签。
+- **重开已关闭的 space 出现三列 pane**：旧 Fresh 编辑器 pane 在 core 里复活成裸 shell，死壳判断只认 `ide.editor=1` / `ide.fresh-ctx=1` 两种标签；都没打上时（Fresh 还没来得及跑 context 插件就关了 space）认不出它是旧编辑器，auto-restore 只 split 新编辑器、不关旧壳 → 编辑器 + agent + 旧壳三列。`isDeadEditorShell` 因此也认 `ide.editor_file`（编辑器终端的持久标签），但必须带 agent 标签除外（同一 pane 后来被当 agent 用过时不能误杀）。
 - **agent pane 复制带换行，用 `ctrl+alt+shift+c`（解包复制）**：原生 `ctrl+shift+c` 按屏幕行复制，长段落被 TUI 硬换行处切断。agent TUI（opencode 等）自己排版换行、`terminalRows()` 的 `wrapped` 标志全是 `false`，只有 shell 的软换行才有标志。`ide-sidebar.copyUnwrapped`（`common.js: copySelectionUnwrapped`）读选区行重排：`wrapped=true` 精确拼接；TUI 硬换行按启发式拼接（行宽接近选区内最宽行、非装饰行、下一行非列表/标题/表格行开头，CJK 边界不加空格、行尾滚动条 `█` 字符不算内容）。原生复制不变，启发式可能把两行贴满宽度的代码误连，所以不替换默认键。调试转储在 `unwrap-copy-debug.json`。
 - **popup 都是固定尺寸 overlay**（`mod.json` 的 `overlay.height`）。长内容要按行数算高度，并用 `div().relative().h(n)` 包 `div().absolute().inset_0().overflow_y_scroll()` 内部滚动，否则会被裁掉（AI commit 弹窗即此修法）。
 - `deploy.ps1` 用 `ConvertTo-Json` 重写 `mod.json`，会重排字段顺序，属正常。
@@ -87,4 +88,5 @@ cd herdr-app-git-mods
 ## 安全
 
 - `herdr-app-git-mods/bundle/ai-commit.json` 含明文 `api_key` 且已入库。不要外传 zip 或该文件；如已公开需换 key 并移出版本库。
+- **`~/.config/herdr-app/jenkins.json`（Windows 侧 `%USERPROFILE%\.config\herdr-app\jenkins.json`）含 Jenkins API Token，只存本机runtime 配置**：`export-bundle.ps1` 的文件清单是显式列表、没有它，不要加；也不要拷进 `bundle/` 或仓库。`ctrl+alt+j`（`ide-sidebar.jenkinsBuild`）按当前 pane cwd 在 `jobs` 里找最长前缀映射，POST `/job/.../build` 后轮询队列与构建状态并通知。注意 Jenkins 返回的队列/构建链接用的是它自己的规范域名（可能是内网 DNS 名，本机解析不到或连不上），代码会把这些链接的 origin 换回配置里的 `url` 再轮询——不要直接用返回的 URL。侧栏右上角 `Jenkins ▾` 按钮下拉列出全部 Job（`fetchJenkinsJobs` 一次拉取、缓存 2 分钟、↻ 可强刷，色点为上次构建状态色），点选直接构建（该 Job 若在 `jobs` 映射里配了参数会复用）；映射只影响 `ctrl+alt+j` 的按目录查找和下拉里「当前项目」的高亮。
 - `bundle/` 的配置含个人设置（布局、键位、AI 接口地址/模型），分发前确认对象。

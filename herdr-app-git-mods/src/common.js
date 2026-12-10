@@ -376,6 +376,13 @@ function isDeadEditorShell(p, termsByAddr) {
   if (term.labels["ide.fresh-ctx"] === "1" && !term.labels["ide.agent"] && !term.labels["ide.agent_session"]) {
     return !p.program || Boolean(p.program.shell);
   }
+  // Former editor panes keep ide.editor_file even when fresh-ctx was never
+  // set (Fresh died before its context plugin ran). Without this, reopening
+  // a closed space respawns a new editor by splitting and leaves the dead
+  // shell behind as a phantom third column.
+  if (term.labels["ide.editor_file"] && !term.labels["ide.agent"] && !term.labels["ide.agent_session"]) {
+    return !p.program || Boolean(p.program.shell);
+  }
   return false;
 }
 
@@ -2049,14 +2056,25 @@ function buildAgentResumeCommand(kind, sessionId, origArgv) {
       kept.push(String(rawArgv[++i]));
     }
   }
+  // A relaunched agent's argv can already carry a boolean flag from the
+  // previous resume command; don't let it accumulate on every reconnect.
+  const seenBool = new Set();
+  const deduped = [];
+  for (const tok of kept) {
+    if (tok.startsWith("-") && !tok.includes("=") && !AGENT_VALUE_FLAGS.has(tok)) {
+      if (seenBool.has(tok)) continue;
+      seenBool.add(tok);
+    }
+    deduped.push(tok);
+  }
   let parts;
-  if (kind === "agy") parts = [bin, ...kept, "--conversation", sessionId];
-  else if (kind === "cmdc" || kind === "claude" || kind === "codebuddy") parts = [bin, ...kept, "--resume", sessionId];
-  else if (kind === "codex") parts = [bin, "resume", ...kept, sessionId];
-  else if (kind === "opencode") parts = [bin, "-s", sessionId, ...kept];
-  else if (kind === "pi") parts = [bin, "--session", sessionId, ...kept];
-  else if (kind === "omp" || kind === "gemini") parts = [bin, "--resume", sessionId, ...kept];
-  else parts = [bin, ...kept];
+  if (kind === "agy") parts = [bin, ...deduped, "--conversation", sessionId];
+  else if (kind === "cmdc" || kind === "claude" || kind === "codebuddy") parts = [bin, ...deduped, "--resume", sessionId];
+  else if (kind === "codex") parts = [bin, "resume", ...deduped, sessionId];
+  else if (kind === "opencode") parts = [bin, "-s", sessionId, ...deduped];
+  else if (kind === "pi") parts = [bin, "--session", sessionId, ...deduped];
+  else if (kind === "omp" || kind === "gemini") parts = [bin, "--resume", sessionId, ...deduped];
+  else parts = [bin, ...deduped];
 
   return parts.map((p) => (/^[A-Za-z0-9_./:=+-]+$/.test(p) ? p : `'${sq(p)}'`)).join(" ");
 }
@@ -2424,4 +2442,180 @@ function copySelectionUnwrapped(cx) {
     level: "info",
     timeout: 1500,
   });
+}
+
+// Jenkins build trigger (ctrl+alt+j). Config lives in
+// <appHome>/jenkins.json (url / user / API token / jobs by directory) — a
+// local-only file with a credential in it: never add it to the
+// export-bundle file list or the repo. Flow: POST build (or
+// buildWithParameters) -> poll the queue Location for the build number ->
+// poll the build until result is set, then notify.
+function writeJenkinsStatus(obj) {
+  try {
+    const path = `${appHome()}/jenkins-last.json`;
+    readTextFile(path).then((old) => writeTextFile(path, JSON.stringify(obj, null, 2), old)).catch(() => {});
+  } catch {}
+}
+function jenkinsJobForCwd(cfg, cwd) {
+  let best = null;
+  for (const [dir, val] of Object.entries(cfg?.jobs ?? {})) {
+    const d = String(dir).replace(/[/\\]+$/, "");
+    if (!d || !cwd) continue;
+    if ((cwd === d || cwd.startsWith(d + "/")) && (!best || d.length > best.dir.length)) best = { dir: d, val };
+  }
+  if (!best) return null;
+  return typeof best.val === "string" ? { job: best.val } : best.val;
+}
+function jenkinsJobPath(job) {
+  return String(job).split("/").filter(Boolean).map((s) => `/job/${encodeURIComponent(s)}`).join("");
+}
+async function jenkinsCurl(cfg, on, url, post) {
+  const args = ["-sS", "--max-time", "20"];
+  if (post) args.push("-X", "POST", "-i");
+  args.push("-u", `${cfg.user}:${cfg.token}`, url);
+  return exec("curl", args, { on, timeout: 25000 }).catch(() => null);
+}
+function jenkinsJsonParse(text) {
+  try { return JSON.parse(text || ""); } catch { return null; }
+}
+
+async function loadJenkinsConfig() {
+  try {
+    const raw = await readTextFile(`${appHome()}/jenkins.json`);
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
+}
+function jenkinsCfgReady(cfg) {
+  return Boolean(cfg?.url && cfg?.user && cfg?.token);
+}
+const JENKINS_NOT_CONFIGURED = "请填写 ~/.config/herdr-app/jenkins.json 的 url / user / token（API Token 在 Jenkins 个人页面创建）。";
+
+// Build one explicit Jenkins job (from the sidebar dropdown). Params come
+// from the jobs mapping when this job has one, else a plain /build.
+async function triggerJenkinsJob(cx, jobFullName) {
+  const cfg = await loadJenkinsConfig();
+  if (!jenkinsCfgReady(cfg)) {
+    writeJenkinsStatus({ state: "error", at: new Date().toISOString() });
+    notify({ title: "Jenkins 未配置", body: JENKINS_NOT_CONFIGURED, level: "warning", timeout: 5000 });
+    return;
+  }
+  let params = {};
+  for (const v of Object.values(cfg.jobs ?? {})) {
+    const e = typeof v === "string" ? { job: v } : v;
+    if (e?.job === jobFullName) { params = e.params ?? {}; break; }
+  }
+  await startJenkinsBuild(cx, cfg, { job: jobFullName, params }, "");
+}
+
+// Build the job mapped to the focused terminal's cwd (ctrl+alt+j).
+async function triggerJenkinsBuild(cx) {
+  const cfg = await loadJenkinsConfig();
+  if (!jenkinsCfgReady(cfg)) {
+    writeJenkinsStatus({ state: "error", at: new Date().toISOString() });
+    notify({ title: "Jenkins 未配置", body: JENKINS_NOT_CONFIGURED, level: "warning", timeout: 5000 });
+    return;
+  }
+  const foc = focused();
+  const term = foc?.terminal ? (terminals() ?? []).find((t) => t.address === foc.terminal) : null;
+  const cwd = term?.foreground?.cwd || term?.cwd || spaces().find((s) => s.active)?.folder || "";
+  const entry = jenkinsJobForCwd(cfg, cwd);
+  if (!entry?.job) {
+    writeJenkinsStatus({ state: "error", at: new Date().toISOString(), cwd });
+    notify({ title: "Jenkins 未配置 Job", body: `没有找到 ${cwd || "(当前目录未知)"} 对应的 Job，请在 jenkins.json 的 jobs 里添加映射，或点右上角 Jenkins 从列表选。`, level: "warning", timeout: 5000 });
+    return;
+  }
+  await startJenkinsBuild(cx, cfg, entry, cwd);
+}
+
+// Fetch every job (recursing folders/views are flattened by Jenkins'
+// tree) with its last-build colour ball, for the sidebar dropdown.
+async function fetchJenkinsJobs(on) {
+  const cfg = await loadJenkinsConfig();
+  if (!jenkinsCfgReady(cfg)) return { cfg, jobs: null };
+  const base = String(cfg.url).replace(/\/+$/, "");
+  const tree = "jobs[name,fullName,color,jobs[name,fullName,color,jobs[name,fullName,color]]]";
+  const r = await exec("curl", ["-gsS", "--max-time", "20", "-u", `${cfg.user}:${cfg.token}`, `${base}/api/json?tree=${tree}`], { on, timeout: 25000 }).catch(() => null);
+  const data = jenkinsJsonParse(r?.stdout);
+  const out = [];
+  const walk = (js) => {
+    for (const j of js ?? []) {
+      if (j.fullName || j.name) out.push({ name: j.name, fullName: j.fullName || j.name, color: j.color || null });
+      walk(j.jobs);
+    }
+  };
+  walk(data?.jobs);
+  return { cfg, jobs: out.length ? out : null };
+}
+
+async function startJenkinsBuild(cx, cfg, entry, cwd) {
+  const status = { state: "error", at: new Date().toISOString() };
+  const done = (patch, title, body, level) => {
+    Object.assign(status, patch);
+    writeJenkinsStatus(status);
+    notify({ title, body, level, timeout: 5000 });
+  };
+  const on = spaces().find((s) => s.active)?.machine ?? null;
+  const base = String(cfg.url).replace(/\/+$/, "");
+  const qs = Object.entries(entry.params ?? {}).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`).join("&");
+  const triggerUrl = `${base}${jenkinsJobPath(entry.job)}/${qs ? `buildWithParameters?${qs}` : "build"}`;
+  Object.assign(status, { state: "queueing", job: entry.job, cwd, triggerUrl });
+  writeJenkinsStatus(status);
+  notify({ title: "Jenkins", body: `正在入队 ${entry.job}…`, level: "info", timeout: 3000 });
+
+  const r = await jenkinsCurl(cfg, on, triggerUrl, true);
+  const head = r?.stdout || "";
+  const locMatch = head.match(/^Location:\s*(\S+)/im);
+  const codeMatch = head.match(/^HTTP\/[\d.]+\s+(\d+)/m);
+  if (!locMatch) {
+    done({ http: codeMatch?.[1] || null, detail: (r?.stderr || head.slice(0, 200)) }, "Jenkins 入队失败", `${entry.job}：HTTP ${codeMatch?.[1] ?? "?"}（401/403 多半是 Token 不对或无权限）。`, "error");
+    return;
+  }
+  let queueUrl = locMatch[1].trim();
+  if (!queueUrl.startsWith("http")) queueUrl = base + queueUrl;
+  // Jenkins answers with its canonical host (e.g. an internal DNS name
+  // that may not resolve from here); re-origin onto the configured base.
+  const reorigin = (u) => {
+    const m = String(u).match(/^https?:\/\/[^\/]+(\/.*)$/);
+    return m ? base + m[1] : u;
+  };
+  queueUrl = reorigin(queueUrl);
+  if (!queueUrl.endsWith("/")) queueUrl += "/";
+
+  const jenkinsSleep = async (ms) => { if (cx?.sleep) await cx.sleep(ms); };
+  let build = null;
+  for (let i = 0; i < 40 && !build; i++) {
+    const q = jenkinsJsonParse((await jenkinsCurl(cfg, on, `${queueUrl}api/json`, false))?.stdout);
+    if (q?.cancelled) {
+      done({ state: "cancelled", job: entry.job, queueUrl }, "Jenkins 队列已取消", entry.job, "warning");
+      return;
+    }
+    build = q?.executable || null;
+    if (!build) await jenkinsSleep(3000);
+  }
+  if (!build?.number) {
+    done({ state: "queue-timeout", job: entry.job, queueUrl }, "Jenkins 未拿到构建号", `${entry.job} 还在队列里（超过约 2 分钟），去 Jenkins 看一下：${queueUrl}`, "warning");
+    return;
+  }
+  const num = build.number;
+  let buildUrl = reorigin(String(build.url || `${base}${jenkinsJobPath(entry.job)}/${num}/`));
+  if (!buildUrl.endsWith("/")) buildUrl += "/";
+  Object.assign(status, { state: "building", job: entry.job, number: num, buildUrl, at: new Date().toISOString() });
+  writeJenkinsStatus(status);
+  notify({ title: "Jenkins", body: `#${num} 开始构建 ${entry.job}`, level: "info", timeout: 3000 });
+
+  for (let i = 0; i < 720; i++) {
+    const b = jenkinsJsonParse((await jenkinsCurl(cfg, on, `${buildUrl}api/json`, false))?.stdout);
+    if (b && (b.result || b.building === false)) {
+      const ok = b.result === "SUCCESS";
+      done(
+        { state: ok ? "success" : "failure", job: entry.job, number: num, buildUrl, result: b.result },
+        ok ? `Jenkins 构建成功 #${num}` : `Jenkins 构建${b.result === "ABORTED" ? "已中止" : "失败"} #${num}`,
+        `${entry.job} · ${buildUrl}`,
+        ok ? "success" : "error",
+      );
+      return;
+    }
+    await jenkinsSleep(5000);
+  }
+  done({ state: "poll-timeout", job: entry.job, number: num, buildUrl }, "Jenkins 状态跟踪超时", `#${num} 还在构建（已跟踪约 1 小时），去 Jenkins 看：${buildUrl}`, "warning");
 }

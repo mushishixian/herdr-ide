@@ -108,6 +108,11 @@ export default class IdeSidebar extends View {
     this.message = "";
     this.thinking = "off";
     this.autoTriedSpaces = new Set();
+    this.jenkinsOpen = false;
+    this.jenkinsJobs = null;
+    this.jenkinsCfg = null;
+    this.jenkinsJobsAt = 0;
+    this.jenkinsLoading = false;
 
     this.handle = cx.focus_handle();
     this.commitInput = InputState.new({ placeholder: "Commit message (Ctrl+Enter)…" });
@@ -145,6 +150,8 @@ export default class IdeSidebar extends View {
           else if (cmd === "toggleTerminal") await toggleBottomTerminal(cx2);
           else if (cmd === "sendToAgent") cx2.spawn(async (cx3) => { await sendSelectionToAgent(cx3); cx3.notify(); });
           else if (cmd === "copyUnwrapped") copySelectionUnwrapped(cx2);
+          else if (cmd === "jenkinsBuild") cx2.spawn(async (cx3) => { await triggerJenkinsBuild(cx3); cx3.notify(); });
+          else if (cmd === "jenkinsOpen") { this.jenkinsOpen = true; this.loadJenkinsJobs(cx2); cx2.notify(); }
         } catch (e) {
           notify({ title: "IDE", body: String(e?.message ?? e), level: "error", timeout: 4000 });
         }
@@ -2302,6 +2309,84 @@ export default class IdeSidebar extends View {
       .child(Scrollbar.vertical("ide-settings-scroll").absolute().inset_0());
   }
 
+  loadJenkinsJobs(cx) {
+    if (this.jenkinsLoading) return;
+    if (this.jenkinsJobs && Date.now() - this.jenkinsJobsAt <= 120000) return;
+    this.jenkinsLoading = true;
+    const on = this.on ?? null;
+    cx.spawn(async (cx2) => {
+      try {
+        const { cfg, jobs } = await fetchJenkinsJobs(on);
+        this.jenkinsCfg = cfg;
+        this.jenkinsJobs = jobs;
+        this.jenkinsJobsAt = Date.now();
+      } catch { this.jenkinsJobs = null; }
+      this.jenkinsLoading = false;
+      cx2.notify();
+    });
+  }
+
+  toggleJenkinsPanel(cx) {
+    this.jenkinsOpen = !this.jenkinsOpen;
+    if (this.jenkinsOpen) this.loadJenkinsJobs(cx);
+    cx.notify();
+  }
+
+  renderJenkinsPanel(t, cx) {
+    const mapped = this.jenkinsCfg && this.cwd ? jenkinsJobForCwd(this.jenkinsCfg, this.cwd)?.job : null;
+    const dotColor = (color) => {
+      const c = String(color || "");
+      if (c.startsWith("red")) return "#f26d6d";
+      if (c.startsWith("yellow")) return "#e8c33c";
+      if (c.startsWith("blue")) return "#4da3ff";
+      return "#7c828c";
+    };
+    const smallBtn = (id, label, fn) => div()
+      .id(id).px(6).py(2).rounded(4).text_size(11).cursor_pointer()
+      .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_click((_e, cx2) => fn(cx2))
+      .child(label);
+    return v_flex()
+      .flex_none()
+      .border_b(1)
+      .border_color(t.border)
+      .bg(t.chrome)
+      .child(
+        h_flex().px(10).py(6).items_center().gap(6)
+          .child(div().text_size(11.5).font_semibold().child("Jenkins 构建"))
+          .child(div().flex_1())
+          .child(smallBtn("ide-jenkins-refresh", "↻ 刷新", (cx2) => { this.jenkinsJobsAt = 0; this.loadJenkinsJobs(cx2); cx2.notify(); }))
+          .child(smallBtn("ide-jenkins-close", "✕", (cx2) => { this.jenkinsOpen = false; cx2.notify(); })),
+      )
+      .child(
+        this.jenkinsLoading && !this.jenkinsJobs
+          ? div().px(10).py(10).text_color(t.muted).child("正在拉取项目列表…")
+          : !this.jenkinsJobs
+            ? div().px(10).py(10).text_color(t.muted).child("拉取失败：检查 jenkins.json 的 url / user / token。")
+            : div().relative().h(240).child(
+                div().absolute().inset_0().overflow_y_scroll().child(
+                  v_flex().children(this.jenkinsJobs.map((j, idx) => {
+                    const isMapped = mapped && j.fullName === mapped;
+                    return h_flex()
+                      .id(`ide-jenkins-job-${idx}`)
+                      .px(10).py(4).gap(7).items_center().cursor_pointer()
+                      .hover((s) => s.bg(t.hover))
+                      .on_click((_e, cx2) => {
+                        this.jenkinsOpen = false;
+                        cx2.spawn(async (cx3) => { await triggerJenkinsJob(cx3, j.fullName); cx3.notify(); });
+                        cx2.notify();
+                      })
+                      .child(div().w(8).h(8).flex_none().rounded(4).bg(dotColor(j.color)))
+                      .child(div().flex_1().min_w(0).truncate().text_size(12)
+                        .when(isMapped, (el) => el.text_color(t.accent).font_semibold())
+                        .child(j.fullName))
+                      .when(isMapped, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.accent).child("当前项目")));
+                  })),
+                ),
+              ),
+      );
+  }
+
   currentSyncBadge() {
     const curJobKey = this.root ? `${this.on ?? "local"}:${this.root}` : null;
     return (curJobKey && this.bgJobsByRepo?.get(curJobKey)) || this.syncLabel;
@@ -2376,8 +2461,18 @@ export default class IdeSidebar extends View {
             el.child(div().px(5).py(1).rounded(4).bg(t.accent + "22").text_size(10.5).text_color(t.accent).child(curSyncBadge)),
           )
           .child(div().flex_1())
+          .child(
+            div()
+              .id("ide-jenkins-btn")
+              .px(9).py(4).rounded(6).text_size(11.5).cursor_pointer()
+              .when(this.jenkinsOpen, (el) => el.bg(t.selected).text_color(t.foreground).font_semibold())
+              .when(!this.jenkinsOpen, (el) => el.text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
+              .on_click((_e, cx2) => this.toggleJenkinsPanel(cx2))
+              .child(`Jenkins ${this.jenkinsOpen ? "▴" : "▾"}`),
+          )
           .child(tabBtn("settings", "⚙")),
       )
+      .when(this.jenkinsOpen, (el) => el.child(this.renderJenkinsPanel(t, cx)))
       .when(this.view === "explorer", (el) => el.child(this.renderExplorer(t, cx)))
       .when(this.view === "scm", (el) => el.child(this.renderScm(t, cx)))
       .when(this.view === "settings", (el) => el.child(this.renderSettings(t, cx)));
