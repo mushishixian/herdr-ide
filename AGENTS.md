@@ -77,7 +77,9 @@ cd herdr-app-git-mods
 - **Windows 上 herdr 的 `bash` 是 WSL bash**（`OSTYPE=linux-gnu`），`sh` 也走 WSL。不要用 `bash -lc` / `sh -c` 处理 Windows 路径；要 shell 就用 PowerShell，要快就用 node。
 - **列目录不要用 PowerShell**：冷启动约 1 秒。`ide-sidebar` 的 `listMany()` 用一次 `node -e readdirSync` 列全部目录（约 180ms），PowerShell 只作兜底；`node` 不在 PATH 时会退化成慢路径。
 - **space 的 ahead/behind** 由 `ide.git.dirtySeq` 即时刷新：push/pull/commit/保存后 `common.js` 的 `bumpGitDirty()` 递增，`spaces-ide` 每 250ms 检查。不要退回只靠 `watchFolder` + 60 秒兜底。
-- **Resume / auto-resume agent 功能已删除**（活跃 agent 检测不可靠，会出现两个 agent 并存）。不要加回横幅或自动恢复；若要「已有 agent 时聚焦原 pane」，先和用户确认。
+- **agent 标签/重连在 `common.js: syncAgentSessions`**（横幅已删，不要加回横幅）：活着的 agent 探测出 sessionId 后打 `ide.agent*` 标签并备份到 `agent-sessions.json`；完全重启（herdr-core 重启、pane 只剩裸 shell）后，shell pid 与标签里不一致时，聚焦该 tab 才按 `ide.agent_cmd` 重连（设置 `autoResumeAgent`，默认开）。同 machine 全部 space 的 pane 都打标签，但重连只发生在 active tab（first-focus heal），不要改成全量重连——活跃 agent 检测不可靠时会出现两个 agent 并存。若要「已有 agent 时聚焦原 pane」，先和用户确认。
+- **opencode 的 sessionId 探测读 `~/.local/share/opencode/opencode.db` 的 `session_v2` 表**（opencode v2.5 起旧 `session` 表冻结在旧时间戳上、查它永远查不到，新装机可能连表都没有，代码按 `session_v2 → session` 兜底）：探测不到 = 没标签 = 完全重启后无从重连，症状是重启后 opencode 的 pane 全变回 `Terminal`，而走文件探测的 cmdc/codebuddy（`~/.commandcode/projects/*.jsonl`、`~/.codebuddy/sessions/<pid>.json`）不受影响。已丢的 session 都还在 v2 表里，手动在对应 cwd 跑 `opencode -s <id>`（或 `-c`）一次即可补上标签。
+- **agent pane 复制带换行，用 `ctrl+alt+shift+c`（解包复制）**：原生 `ctrl+shift+c` 按屏幕行复制，长段落被 TUI 硬换行处切断。agent TUI（opencode 等）自己排版换行、`terminalRows()` 的 `wrapped` 标志全是 `false`，只有 shell 的软换行才有标志。`ide-sidebar.copyUnwrapped`（`common.js: copySelectionUnwrapped`）读选区行重排：`wrapped=true` 精确拼接；TUI 硬换行按启发式拼接（行宽接近选区内最宽行、非装饰行、下一行非列表/标题/表格行开头，CJK 边界不加空格、行尾滚动条 `█` 字符不算内容）。原生复制不变，启发式可能把两行贴满宽度的代码误连，所以不替换默认键。调试转储在 `unwrap-copy-debug.json`。
 - **popup 都是固定尺寸 overlay**（`mod.json` 的 `overlay.height`）。长内容要按行数算高度，并用 `div().relative().h(n)` 包 `div().absolute().inset_0().overflow_y_scroll()` 内部滚动，否则会被裁掉（AI commit 弹窗即此修法）。
 - `deploy.ps1` 用 `ConvertTo-Json` 重写 `mod.json`，会重排字段顺序，属正常。
 - `assets/spaces-ide`、`assets/terminals-bar-git` 是**从运行中的 mods 复制回来**的（`export-bundle.ps1` 负责），所以改完要先部署再 export 才能保持一致。

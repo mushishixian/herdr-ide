@@ -1,5 +1,5 @@
 import {
-  spaces, panes, terminals, focused, exec, hc, layout, readTextFile, writeTextFile,
+  spaces, panes, terminals, focused, terminalRows, exec, hc, layout, readTextFile, writeTextFile,
   shared, setShared, run, appHome, notify, window as win, openOverlay, closeOverlay,
 } from "herdr";
 
@@ -1976,10 +1976,18 @@ def probe_one(item):
         if os.path.isfile(db):
             try:
                 conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-                row = conn.execute(
-                    "SELECT id FROM session WHERE directory = ? AND time_updated >= ? ORDER BY time_updated DESC LIMIT 1",
-                    (cwd, int((start_ts - 5) * 1000)),
-                ).fetchone()
+                row = None
+                # opencode v2.5+ writes sessions to session_v2; the legacy
+                # session table is frozen (and may not exist on new installs).
+                for tbl in ("session_v2", "session"):
+                    try:
+                        row = conn.execute(
+                            f"SELECT id FROM {tbl} WHERE directory = ? AND time_updated >= ? ORDER BY time_updated DESC LIMIT 1",
+                            (cwd, int((start_ts - 5) * 1000)),
+                        ).fetchone()
+                    except Exception:
+                        row = None
+                    if row: break
                 conn.close()
                 if row: return {"sessionId": row[0], "shellPid": shell_pid}
             except Exception: pass
@@ -2072,10 +2080,23 @@ async function syncAgentSessions(cx) {
   const space = spaces().find((s) => s.active);
   const activeTab = space?.tabs?.find((t) => t.active)?.id;
   if (!space || !activeTab) return;
-  const tabPanes = panes().filter((p) => p.tab === activeTab);
+  const cfg = getIdeSettings();
+  const on = space.machine ?? null;
+  // Probe/label agents in every tab of this machine's spaces, not just the
+  // active one: a background tab's agent still needs its ide.agent* labels
+  // written while it runs, or a full restart leaves nothing to reconnect
+  // from when that space is focused later. Reconnect below stays gated to
+  // the active tab (first-focus heal), so background panes are only labelled.
+  const spaceByTab = new Map();
+  for (const s of spaces() ?? []) for (const t of s.tabs ?? []) if (!spaceByTab.has(t.id)) spaceByTab.set(t.id, s);
+  let tabPanes = panes().filter((p) => {
+    const s = p.tab ? spaceByTab.get(p.tab) : null;
+    return s && (s.machine ?? null) === on;
+  });
+  if (!tabPanes.length) tabPanes = panes().filter((p) => p.tab === activeTab);
   if (!tabPanes.length) return;
   const termsByAddr = terminalMap();
-  const syncSig = `${activeTab}|` + tabPanes.map((p) => {
+  const syncSig = tabPanes.map((p) => {
     const t = p.terminal ? termsByAddr.get(p.terminal) : null;
     return `${p.terminal ?? ""}:${t?.foreground?.pid ?? ""}:${t?.foreground?.name ?? ""}:${t?.labels?.["ide.agent_session"] ?? ""}`;
   }).join(";");
@@ -2083,8 +2104,6 @@ async function syncAgentSessions(cx) {
   if (syncSig === lastAgentSyncSig && now - lastAgentSyncAt < 10000) return;
   lastAgentSyncSig = syncSig;
   lastAgentSyncAt = now;
-  const cfg = getIdeSettings();
-  const on = space.machine ?? null;
 
   agentSyncBusy = true;
   try {
@@ -2106,13 +2125,16 @@ async function syncAgentSessions(cx) {
           (!cached.sessionId && now - cached.checkedAt >= 6000) ||
           (cached.sessionId && t.labels?.["ide.agent_session"] !== cached.sessionId);
         if (needProbe) {
+          const pSpace = p.tab ? spaceByTab.get(p.tab) : null;
           toProbe.push({
             pane: p,
             term: t,
             kind,
             fgPid,
             argv: t.foreground?.argv ?? [kind],
-            cwd: t.foreground?.cwd || t.cwd || space.folder || "",
+            cwd: t.foreground?.cwd || t.cwd || pSpace?.folder || space.folder || "",
+            spaceId: pSpace?.id || space.id,
+            tabId: p.tab || activeTab,
           });
         }
         continue;
@@ -2155,8 +2177,8 @@ async function syncAgentSessions(cx) {
           await hc(["label", item.term.address, ...updates]).catch(() => {});
         }
         saveAgentSessionBackup({
-          spaceId: space.id,
-          tabId: activeTab,
+          spaceId: item.spaceId || space.id,
+          tabId: item.tabId || activeTab,
           terminal: item.term.address,
           kind: item.kind,
           sessionId,
@@ -2169,6 +2191,7 @@ async function syncAgentSessions(cx) {
     }
 
     for (const item of toReconnect) {
+      if (item.pane.tab !== activeTab) continue; // heal on first focus of the tab only
       let curPid = item.term.pid ?? null;
       if (curPid == null) {
         const gr = await hc(["get", item.term.address]).catch(() => null);
@@ -2278,4 +2301,127 @@ async function sendSelectionToAgent(cx) {
   if (cx?.sleep) await cx.sleep(80);
   run("terminal.paste");
   notify({ title: "Sent to Agent", body: req.label || "Selection pasted", level: "info", timeout: 2000 });
+}
+
+// Copy the terminal selection with wrapped lines rejoined. Native
+// terminal.copy keeps every screen row's line break, so a long paragraph
+// pastes back chopped at the pane width. terminalRows() flags rows the
+// terminal itself soft-wrapped (joined exactly); agent TUIs hard-wrap
+// prose themselves (flag false), so a row whose text reaches the last
+// column and is not a decorative rule is also joined with its successor.
+const UNWRAP_CJK = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7a3\uf900-\ufaff]/u;
+const UNWRAP_WIDE = /[\u1100-\u115f\u2e80-\u303e\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7a3\uf900-\ufaff\uff00-\uff60\uffe0-\uffe6]/u;
+
+function unwrapCellText(cells) {
+  return (cells ?? []).map((c) => c.text ?? "").join("");
+}
+function unwrapCellWidth(cells) {
+  return (cells ?? []).reduce((w, c) => w + (c.wide ? 2 : 1), 0);
+}
+function unwrapStrWidth(s) {
+  let w = 0;
+  for (const ch of s) w += UNWRAP_WIDE.test(ch) ? 2 : 1;
+  return w;
+}
+// Trailing scrollbar glyphs sit at the pane's right edge on agent TUIs;
+// they are not content and must not count as text reaching the edge.
+function unwrapTrimEnd(s) {
+  return s.replace(/[\s█▓░▒]+$/, "");
+}
+function unwrapShouldJoin(fullText, cells, nextText, effWidth) {
+  const trimmed = unwrapTrimEnd(fullText);
+  if (!trimmed) return false;
+  const w = unwrapStrWidth(trimmed);
+  const cols = unwrapCellWidth(cells);
+  // Agent TUIs hard-wrap prose at their own text width, which can be a few
+  // cells short of the pane edge (right padding, word-boundary gaps), so
+  // compare against the widest trimmed row in the selection, not the pane.
+  if (w < effWidth - 8 || w < cols * 0.5) return false;
+  if (/^[\s\-=_+*#~·.─-▟]+$/.test(trimmed)) return false; // decorative rule / separator
+  const nextT = nextText.replace(/^\s+/, "");
+  if (!nextT) return false;
+  if (/^[-*•>{\[#│┃|]/.test(nextT)) return false; // bullet / quote / heading / table row starts a new line
+  const last = [...trimmed].pop();
+  if ("([{<".includes(last)) return false;
+  return true;
+}
+function dumpUnwrapDebug(payload) {
+  try {
+    const path = `${appHome()}/unwrap-copy-debug.json`;
+    readTextFile(path).then((old) => writeTextFile(path, JSON.stringify(payload, null, 2), old)).catch(() => {});
+  } catch {}
+}
+function fetchTerminalRows(addr, fromRow, toRow) {
+  const out = [];
+  for (let from = fromRow; from <= toRow; from += 128) {
+    const r = terminalRows(addr, from, Math.min(128, toRow - from + 1));
+    if (!r?.rows?.length) break;
+    out.push(...r.rows);
+  }
+  return out;
+}
+
+function copySelectionUnwrapped(cx) {
+  const foc = focused();
+  let addr = foc?.terminal || null;
+  let sel = foc?.selection || null;
+  if (!sel) {
+    const hit = (terminals() ?? []).find((t) => t.selection && t.address);
+    if (hit) { addr = hit.address; sel = hit.selection; }
+  }
+  if (!addr) { run("terminal.copy"); return; }
+  const head = terminalRows(addr, 0, 1);
+  const total = head?.total ?? 0;
+  if (!sel?.start || !sel?.end) {
+    // No selection: native copy (key falls through to the program), but
+    // dump the tail rows so wrapped flags can be inspected for tuning.
+    const tail = total > 1 ? fetchTerminalRows(addr, Math.max(0, total - 30), total - 1) : [];
+    dumpUnwrapDebug({
+      addr, total, selection: null,
+      rows: tail.map((r) => ({ wrapped: !!r.wrapped, width: unwrapCellWidth(r.cells), text: unwrapCellText(r.cells) })),
+    });
+    run("terminal.copy");
+    return;
+  }
+  let { start, end } = sel;
+  if (end.row < start.row || (end.row === start.row && end.col < start.col)) [start, end] = [end, start];
+  const rows = fetchTerminalRows(addr, start.row, end.row);
+  if (!rows.length) { run("terminal.copy"); return; }
+  const fulls = rows.map((r) => unwrapCellText(r.cells));
+  const segs = rows.map((r, i) => {
+    const cells = r.cells ?? [];
+    const slice = cells.slice(i === 0 ? start.col : 0, i === rows.length - 1 ? end.col + 1 : undefined);
+    return unwrapCellText(slice);
+  });
+  const effWidth = fulls.reduce((m, t) => Math.max(m, unwrapStrWidth(unwrapTrimEnd(t))), 0);
+  let out = "";
+  let stripNext = false;
+  for (let i = 0; i < rows.length; i++) {
+    let seg = stripNext ? segs[i].replace(/^\s+/, "") : segs[i];
+    stripNext = false;
+    if (i === rows.length - 1) { out += seg.replace(/ +$/, ""); break; }
+    if (rows[i].wrapped) { out += seg; continue; } // terminal soft-wrap: exact continuation
+    if (unwrapShouldJoin(fulls[i], rows[i].cells, segs[i + 1], effWidth)) {
+      const trimmed = unwrapTrimEnd(seg);
+      const first = [...segs[i + 1].replace(/^\s+/, "")][0] || "";
+      const last = [...trimmed].pop() || "";
+      const joiner = (/[-/]$/.test(last) || UNWRAP_CJK.test(last) || UNWRAP_CJK.test(first)) ? "" : " ";
+      out += trimmed + joiner;
+      stripNext = true;
+    } else {
+      out += seg.replace(/ +$/, "") + "\n";
+    }
+  }
+  dumpUnwrapDebug({
+    addr, total, selection: sel,
+    rows: rows.map((r, i) => ({ wrapped: !!r.wrapped, width: unwrapCellWidth(r.cells), text: fulls[i] })),
+    out,
+  });
+  cx?.write_to_clipboard?.(out);
+  notify({
+    title: "已复制（合并换行）",
+    body: `${rows.length} 行 → ${out.split("\n").length} 行`,
+    level: "info",
+    timeout: 1500,
+  });
 }

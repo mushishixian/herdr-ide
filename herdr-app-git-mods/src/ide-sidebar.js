@@ -144,6 +144,7 @@ export default class IdeSidebar extends View {
           else if (cmd === "sync") this.startBgGitJob("sync", cx2);
           else if (cmd === "toggleTerminal") await toggleBottomTerminal(cx2);
           else if (cmd === "sendToAgent") cx2.spawn(async (cx3) => { await sendSelectionToAgent(cx3); cx3.notify(); });
+          else if (cmd === "copyUnwrapped") copySelectionUnwrapped(cx2);
         } catch (e) {
           notify({ title: "IDE", body: String(e?.message ?? e), level: "error", timeout: 4000 });
         }
