@@ -80,6 +80,7 @@ let latestPointer: Pointer | null = null;
 const snapshots = new Map<string, Pointer>();
 const calibrations = new Map<number, Calibration>();
 let lastHandled = "";
+let lastDeletedStamp = "";
 
 // Right-click routing state (see pumpMode).
 let desiredMode: Mode | null = null;
@@ -632,8 +633,55 @@ async function sendSelectionToAgent(): Promise<void> {
   editor.setStatus(`Sent ${label} to Agent`);
 }
 
+/**
+ * IDE Files pane deleted these absolute paths (notifyFilesDeleted in herdr's
+ * common.js writes <daemon>-deleted.json here): close the matching buffers
+ * now instead of leaving a stale view of a gone file on screen. A directory
+ * path also closes everything under it. No age check: closing is idempotent,
+ * and a daemon that was asleep (SIGSTOP) may wake long after the write.
+ */
+function on_deleted(name: string): void {
+  let req: { ts?: unknown; paths?: unknown };
+  try {
+    const raw = editor.readFile(`${CTX_DIR}/${name}`);
+    if (!raw) return;
+    req = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  const ts = Number(req.ts);
+  if (!Number.isFinite(ts)) return;
+  const stamp = String(ts);
+  if (stamp === lastDeletedStamp) return;
+  lastDeletedStamp = stamp;
+  const dead = (Array.isArray(req.paths) ? req.paths : [])
+    .map((p) => String(p ?? "").replace(/\\/g, "/").replace(/\/+$/, ""))
+    .filter((p) => p.length > 0);
+  if (!dead.length) return;
+  let closed = false;
+  try {
+    for (const info of editor.listBuffers()) {
+      const p = String(info.path ?? "").replace(/\\/g, "/");
+      if (!p || info.is_virtual || info.is_terminal) continue;
+      if (dead.some((d) => p === d || p.startsWith(`${d}/`))) {
+        editor.closeBuffer(info.id);
+        closed = true;
+      }
+    }
+  } catch {}
+  if (closed) {
+    try {
+      editor.setStatus("Closed buffer(s) of deleted file(s)");
+    } catch {}
+  }
+}
+
 async function on_request(path: string): Promise<void> {
   const name = path.split("/").pop() ?? "";
+  if (name === `${daemonKey}-deleted.json`) {
+    on_deleted(name);
+    return;
+  }
   if (name !== `${daemonKey}.json`) return;
 
   let req: { id?: unknown; phase?: unknown; action?: unknown; ts?: unknown };

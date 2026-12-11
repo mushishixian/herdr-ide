@@ -1055,11 +1055,19 @@ export default class IdeSidebar extends View {
       try {
         if (!this.on && win()?.platform === "windows") {
           const lits = abs.map((a) => `'${a.replace(/'/g, "''")}'`).join(",");
-          await exec("powershell", ["-NoProfile", "-Command", `Remove-Item -LiteralPath ${lits} -Recurse -Force`], { on: this.on });
+          const r = await exec("powershell", ["-NoProfile", "-Command", `Remove-Item -LiteralPath ${lits} -Recurse -Force -ErrorAction Stop`], { on: this.on });
+          if (r && r.code !== 0) throw new Error((r.stderr || r.stdout || "delete failed").trim());
         } else {
-          await exec("rm", ["-rf", ...abs], { on: this.on });
+          const r = await exec("rm", ["-rf", ...abs], { on: this.on });
+          if (r && r.code !== 0) throw new Error((r.stderr || r.stdout || "delete failed").trim());
         }
         bumpGitDirty();
+        // Close the deleted file's editor tab/buffer right away, and drop its
+        // sidebar highlight, instead of leaving a stale editor view behind.
+        notifyFilesDeleted(abs, base, this.on);
+        if (this.activeFile && paths.some((p) => this.activeFile === p || this.activeFile.startsWith(`${p}/`))) {
+          this.activeFile = null;
+        }
         notify({ title: "Deleted", body: paths.length === 1 ? paths[0] : `${paths.length} items`, level: "info" });
         this.refresh(cx, { force: true });
       } catch (e) {

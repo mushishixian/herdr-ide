@@ -148,6 +148,7 @@ export default class IdeEditor extends View {
     this.imgBoxH = 0;
     this.imgSeq = 0;
     this.lastSeq = 0;
+    this.lastDeletedSeq = shared("ide.editor.deletedFiles")?.seq ?? 0;
     this.handle = cx.focus_handle();
 
     if (checking()) return;
@@ -182,6 +183,32 @@ export default class IdeEditor extends View {
       this.lastSeq = req.seq;
       this.openRequest(req, cx);
     }
+    const del = shared("ide.editor.deletedFiles");
+    if (del?.seq && del.seq !== this.lastDeletedSeq) {
+      this.lastDeletedSeq = del.seq;
+      this.closeDeletedFiles(del.paths ?? [], cx);
+    }
+  }
+
+  // Files deleted in the Files pane (notifyFilesDeleted in common.js): close
+  // their tabs now instead of leaving a stale view of a gone file on screen.
+  closeDeletedFiles(paths, cx) {
+    if (!paths?.length || !this.tabs.length) return;
+    const norm = (p) => String(p || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    const dead = paths.map(norm).filter(Boolean);
+    if (!dead.length) return;
+    const hit = (tb) => {
+      if (!tb.file || !tb.root) return false;
+      const sep = !tb.on && win()?.platform === "windows" ? "\\" : "/";
+      const abs = norm(`${tb.root}${sep}${tb.file}`);
+      return dead.some((d) => abs === d || abs.startsWith(`${d}/`));
+    };
+    const keys = this.tabs.filter(hit).map((tb) => tb.key);
+    if (!keys.length) return;
+    // Close the active tab last so activating its successor doesn't briefly
+    // load another tab that is itself being deleted.
+    keys.sort((a, b) => (a === this.activeKey ? 1 : 0) - (b === this.activeKey ? 1 : 0));
+    for (const k of keys) this.closeTab(k, cx);
   }
 
   tabKey(req) {
@@ -428,6 +455,9 @@ export default class IdeEditor extends View {
     if (this.activeKey === key) {
       const next = this.tabs[Math.min(idx, this.tabs.length - 1)];
       this.activeKey = next.key;
+      if (next.kind === "file" && next.file && next.root) {
+        publishActiveFile(next.file, next.root, next.on ?? null);
+      }
       this.loadTab(next, cx);
     } else {
       cx.notify();

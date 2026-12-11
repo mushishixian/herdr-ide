@@ -1393,6 +1393,32 @@ function bumpGitDirty() {
   setShared("ide.git.dirtySeq", (shared("ide.git.dirtySeq") ?? 0) + 1);
 }
 
+// A file deleted in the Files pane must not linger in an open editor. The
+// built-in editor polls this shared signal (ide-editor's pollOpenRequest) and
+// closes the matching tabs; Fresh gets the same absolute paths through its
+// ctx watch dir, where context_menu.ts closes the buffers. A directory path
+// also matches everything under it.
+function notifyFilesDeleted(absPaths, root, on) {
+  const paths = (absPaths ?? []).filter(Boolean);
+  if (!paths.length) return;
+  setShared("ide.editor.deletedFiles", {
+    seq: (shared("ide.editor.deletedFiles")?.seq ?? 0) + 1,
+    paths,
+    ts: Date.now(),
+  });
+  const cfg = getIdeSettings();
+  if (cfg.editorEngine !== "fresh") return;
+  if ((on ?? null) === null && win()?.platform === "windows") return; // Fresh never runs on a Windows-local workspace
+  const space = spaces().find((s) => s.active);
+  const activeTab = space?.tabs?.find((t) => t.active)?.id;
+  const baseRoot = String(root || "").replace(/[\\/]+$/, "");
+  if (!activeTab || !baseRoot) return;
+  const daemonName = `ide-${shortHash(`${activeTab}:${baseRoot}`)}`;
+  const payload = JSON.stringify({ ts: Date.now(), paths: paths.map((p) => String(p).replace(/\\/g, "/")) });
+  const script = 'mkdir -p /tmp/fresh-ide-ctx && printf \'%s\' "$2" > "/tmp/fresh-ide-ctx/$1.json.tmp" && mv -f "/tmp/fresh-ide-ctx/$1.json.tmp" "/tmp/fresh-ide-ctx/$1.json"';
+  exec("bash", ["-c", script, "fresh-ctx", `${daemonName}-deleted`, payload], { on: on ?? null }).catch(() => {});
+}
+
 function summarizeDiffStatFallback(statOut) {
   const files = (statOut || "")
     .split("\n")
