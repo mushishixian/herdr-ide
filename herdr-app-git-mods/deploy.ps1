@@ -145,6 +145,9 @@ Deploy-Mod "ide-editor" @{
   place = "none"; title = "Editor"
 } $edCode
 
+$floatHeader = [System.IO.File]::ReadAllText((Join-Path $repoRoot "src\ide-floating-header.js"), $utf8NoBom)
+Deploy-Mod "ide-floating-header" @{ place = "none"; title = "Floating Editor" } $floatHeader
+
 # 7. Context Menu Popup for Files & Git
 $menuCode = [System.IO.File]::ReadAllText((Join-Path $repoRoot "src\ide-menu.js"), $utf8NoBom)
 Deploy-Mod "ide-menu" @{

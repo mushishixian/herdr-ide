@@ -125,6 +125,12 @@ else if (ext==="svg") {
 console.log(JSON.stringify({ size: st.size, width: w, height: h }));
 `;
 
+function editorFilePath(tab) {
+  if (/^(?:[A-Za-z]:[\\/]|[\\/])/.test(tab.file)) return tab.file;
+  const sep = !tab.on && win()?.platform === "windows" ? "\\" : "/";
+  return `${tab.root}${sep}${tab.file}`;
+}
+
 function formatBytes(b) {
   if (!b && b !== 0) return "";
   if (b < 1024) return `${b} B`;
@@ -173,8 +179,9 @@ export default class IdeEditor extends View {
     for (const tb of this.tabs) {
       if (tb.imgCacheAbs) unlink(tb.imgCacheAbs).catch(() => {});
     }
-    setShared("ide.diff.overlay", null);
-    closeOverlay(props()?.overlay);
+    const id = props()?.overlay;
+    if (shared("ide.diff.overlay") === id) setShared("ide.diff.overlay", null);
+    closeOverlay(id);
   }
 
   pollOpenRequest(cx) {
@@ -199,8 +206,7 @@ export default class IdeEditor extends View {
     if (!dead.length) return;
     const hit = (tb) => {
       if (!tb.file || !tb.root) return false;
-      const sep = !tb.on && win()?.platform === "windows" ? "\\" : "/";
-      const abs = norm(`${tb.root}${sep}${tb.file}`);
+      const abs = norm(editorFilePath(tb));
       return dead.some((d) => abs === d || abs.startsWith(`${d}/`));
     };
     const keys = this.tabs.filter(hit).map((tb) => tb.key);
@@ -262,8 +268,7 @@ export default class IdeEditor extends View {
   loadTab(tab, cx) {
     if (tab.kind === "diff") return this.loadDiffTab(tab, cx);
     if (tab.kind === "image") return this.loadImageTab(tab, cx);
-    const sep = !tab.on && win()?.platform === "windows" ? "\\" : "/";
-    const abs = `${tab.root}${sep}${tab.file}`;
+    const abs = editorFilePath(tab);
     cx.spawn(async (cx) => {
       try {
         const text = await readTextFile(abs, { on: tab.on });
@@ -468,8 +473,7 @@ export default class IdeEditor extends View {
     const tab = this.tabs.find((t) => t.key === this.activeKey);
     if (!tab || !this.code || !this.editing) return;
     const next = this.code.value();
-    const sep = !tab.on && win()?.platform === "windows" ? "\\" : "/";
-    const abs = `${tab.root}${sep}${tab.file}`;
+    const abs = editorFilePath(tab);
     cx.spawn(async (cx) => {
       try {
         await saveText(abs, next, tab.raw, tab.on);

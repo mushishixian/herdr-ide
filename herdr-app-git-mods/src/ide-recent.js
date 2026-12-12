@@ -38,14 +38,15 @@ export default class IdeRecent extends View {
     const tab = space?.tabs?.find((t) => t.active);
     const tabPanes = panes().filter((p) => !tab || p.tab === tab.id);
     const editorPane = tabPanes.find((p) => isEditorPane(p, shared("ide.editor.paneByTab")?.[tab?.id]));
-    const root = editorPane?.cwd || space?.folder || "";
+    const floating = getIdeSettings().floatingEditor;
+    const root = (floating && shared("ide.recent.root")) || editorPane?.cwd || space?.folder || "";
     const files = shared("ide.ws.history")?.[wsHistoryKey(space, root)]?.lastFiles ?? [];
     return {
       files,
       root,
       on: space?.machine ?? null,
       title: root.split(/[\\/]/).filter(Boolean).pop() ?? "",
-      hasOpenEditor: Boolean(editorPane),
+      hasOpenEditor: Boolean(editorPane || (floating && shared("ide.editor.window"))),
     };
   }
 

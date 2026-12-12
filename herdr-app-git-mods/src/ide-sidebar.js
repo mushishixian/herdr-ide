@@ -84,6 +84,7 @@ export default class IdeSidebar extends View {
     this.explorerSeq = 0;
     this.bgJobsByRepo = new Map();
     this.seenTabPanes = new Map();
+    this.parkingEditors = new Map();
     this.lastStatusRaw = null;
 
     // SCM state
@@ -134,6 +135,7 @@ export default class IdeSidebar extends View {
     setShared("ide.recent.overlay", null);
     setShared("ide.glh.open", null);
     setShared("ide.diff.overlay", null);
+    setShared("ide.editor.window", null);
     // Global keystrokes reach the sidebar (always shown) as <mod>.<command>
     // via keys.json: ctrl-tab switches recent files, and ctrl-alt-o relays the
     // Fresh editor's line-history request (git_line_history.ts writes it and
@@ -189,10 +191,10 @@ export default class IdeSidebar extends View {
         if (activeTab) {
           const tabPanes = panes().filter((p) => p.tab === activeTab);
           const sig = tabPanes.map((p) => p.pane).join(",");
-          if (this.seenTabPanes.get(activeTab) !== sig) {
+          if (!cfg.floatingEditor && this.seenTabPanes.get(activeTab) !== sig) {
             this.seenTabPanes.set(activeTab, sig);
             enforceTabEditorOrderAndMouse(activeTab, cfg);
-          } else {
+          } else if (!cfg.floatingEditor) {
             const termsByAddr = terminalMap();
             for (const p of tabPanes) {
               if (p.terminal && editorEngineOf(p) !== "") syncEditorRightClick(p, termsByAddr);
@@ -200,7 +202,7 @@ export default class IdeSidebar extends View {
           }
           const edRoot = this.root || this.cwd || space.folder;
           if ((ctxOn !== null || win()?.platform !== "windows") && edRoot) {
-            const daemonName = `ide-${shortHash(`${activeTab}:${edRoot}`)}`;
+            const daemonName = shared("ide.editor.window")?.daemonName ?? `ide-${shortHash(`${activeTab}:${edRoot}`)}`;
             const coolKey = `${daemonName}:${cfg.coolInactiveFresh ? 1 : 0}`;
             if (coolKey !== this.lastCoolKey) {
               this.lastCoolKey = coolKey;
@@ -318,13 +320,14 @@ export default class IdeSidebar extends View {
     const tab = space?.tabs?.find((t) => t.active);
     const tabPanes = panes().filter((p) => !tab || p.tab === tab.id);
     const editorPane = tabPanes.find((p) => isEditorPane(p, shared("ide.editor.paneByTab")?.[tab?.id]));
-    const root = editorPane?.cwd || space?.folder || "";
+    const root = (getIdeSettings().floatingEditor && (shared("ide.editor.window")?.root || this.root)) || editorPane?.cwd || space?.folder || "";
     const files = shared("ide.ws.history")?.[wsHistoryKey(space, root)]?.lastFiles ?? [];
     if (!files.length) {
       notify({ title: "Recent files", body: "Open a file first.", level: "info", timeout: 2500 });
       return;
     }
     if (shared("ide.recent.overlay")) return run("ide-recent.cycle");
+    setShared("ide.recent.root", root);
     run("mod.open", { name: "ide-recent" });
   }
 
@@ -364,6 +367,39 @@ export default class IdeSidebar extends View {
     notify({ title: "Line history", body: "Select lines in the editor first.", level: "info", timeout: 2500 });
   }
 
+  // terminal.park removes a pane without ending its program. Do not use
+  // isEditorPane alone here: a stale tracked id or title can belong to a user shell.
+  removeDockedEditors() {
+    const terms = terminalMap();
+    const tracked = shared("ide.editor.paneByTab") ?? {};
+    const now = Date.now();
+    const all = panes();
+    for (const [id, at] of this.parkingEditors) {
+      if (now - at > 3000 || !all.some((p) => p.pane === id)) this.parkingEditors.delete(id);
+    }
+    for (const p of all) {
+      if (this.parkingEditors.has(p.pane)) continue;
+      if (p.mod === "ide-editor") {
+        this.parkingEditors.set(p.pane, now);
+        run("pane.close", { pane: p.pane });
+      } else {
+        const term = terms.get(p.terminal);
+        const labels = term?.labels ?? {};
+        if (!term || p.program?.agent || labels["ide.agent"] || labels["ide.agent_session"] ||
+            labels["ide.agent_active"] === "1" || labels["ide.bottom-space"] || labels["ide.bottom-for"]) continue;
+        const managed = /^ide-[a-f0-9]{8}$/.test(freshSession(term) ?? "") ||
+          term.foreground?.argv?.some((a) => /^\/tmp\/herdr-nvim-[a-f0-9]{8}\.sock$/.test(a));
+        const marked = labels["ide.editor"] === "1" || labels["ide.editor_file"] || labels["ide.fresh-ctx"] === "1";
+        if (!managed && !isDeadEditorShell(p, terms) && !((marked || tracked[p.tab] === p.pane) && isLiveEditor(p))) continue;
+        if (detectAgentKindFromTerm(term, p)) continue;
+        this.parkingEditors.set(p.pane, now);
+        run("terminal.park", { terminal: p.terminal });
+      }
+    }
+    if (Object.keys(tracked).length) setShared("ide.editor.paneByTab", {});
+    if (shared("ide.editor.spawning")) setShared("ide.editor.spawning", null);
+  }
+
   pollSharedSignals(cx) {
     const act = shared("ide.menu.action");
     if (act?.seq && act.seq !== this.lastMenuSeq) {
@@ -375,10 +411,15 @@ export default class IdeSidebar extends View {
       this.lastDirtySeq = dirtySeq;
       this.refresh(cx, { force: true });
     }
+    const floating = shared("ide.editor.window");
+    if (floating && floating.activeTab !== spaces().find((s) => s.active)?.tabs?.find((t) => t.active)?.id) {
+      setShared("ide.editor.window", null);
+      closeOverlay(floating.id);
+    }
     const jump = shared("ide.terminalEditor.jump");
     if (jump?.seq && jump.seq !== this.lastJumpSeq) {
       this.lastJumpSeq = jump.seq;
-      enqueueTerminalEditorJump(jump, cx);
+      if (jump.kind !== "cancelled") enqueueTerminalEditorJump(jump, cx);
     }
     const rev = shared("ide.explorer.reveal");
     if (rev?.seq && rev.seq !== this.lastRevealSeq) {
@@ -521,6 +562,8 @@ export default class IdeSidebar extends View {
         setShared("ide.settings", { ...DEFAULT_IDE_SETTINGS, ...parsed });
       }
     } catch {}
+    this.editorSettingsReady = true;
+    if (getIdeSettings().floatingEditor) this.removeDockedEditors();
     try {
       const rawWs = await readTextFile(`${appHome()}/ws-history.json`);
       if (rawWs) {
@@ -691,7 +734,7 @@ export default class IdeSidebar extends View {
         if (restoredExplorerView && !this.entries.size && !this.loadingExplorer) {
           this.refresh(cx);
         }
-        if (firstVisit && cfgNow.autoRestoreFiles) {
+        if (firstVisit && cfgNow.autoRestoreFiles && !cfgNow.floatingEditor) {
           const activeTab = space?.tabs?.find((t) => t.active)?.id;
           const sp = shared("ide.editor.spawning");
           const tabPanes = activeTab ? panes().filter((p) => p.tab === activeTab) : [];
@@ -858,6 +901,7 @@ export default class IdeSidebar extends View {
   }
 
   async probeFreshActiveFile(cx, forceReveal = false) {
+    if (getIdeSettings().floatingEditor && !shared("ide.editor.window")) return;
     const base = this.root || this.cwd;
     if (!base || this.probingFreshActive) return;
     if (!forceReveal && Date.now() - (this.lastHerdrRevealAt ?? 0) < 800) return;
@@ -869,7 +913,7 @@ export default class IdeSidebar extends View {
     try {
       let raw = daemonName ? await readTextFile(`/tmp/fresh-ide-active-${daemonName}.json`, { on: targetOn }).catch(() => null) : null;
       if (!raw) raw = await readTextFile("/tmp/fresh-ide-active.json", { on: targetOn }).catch(() => null);
-      if (!raw || this.context !== targetContext) return;
+      if (!raw || this.context !== targetContext || (getIdeSettings().floatingEditor && !shared("ide.editor.window"))) return;
       if (!forceReveal && raw === this.lastFreshRaw) return;
       this.lastFreshRaw = raw;
       const data = JSON.parse(raw);
@@ -2247,7 +2291,14 @@ export default class IdeSidebar extends View {
             updateIdeSettings({ editorEngine: cycle(cfg.editorEngine, ["fresh", "nvim", "builtin", "zed", "vscode"]) });
             cx.notify();
           }))
-          .child(row("set-ed-pos", "Editor Placement", cfg.editorPlacement, (_e, cx) => { updateIdeSettings({ editorPlacement: cycle(cfg.editorPlacement, ["center-left", "center-top", "right"]) }); cx.notify(); }))
+          .child(row("set-ed-float", "Floating Editor", cfg.floatingEditor ? "On" : "Off", (_e, cx) => {
+            const next = updateIdeSettings({ floatingEditor: !cfg.floatingEditor });
+            this.seenTabPanes.clear();
+            if (next.floatingEditor) this.removeDockedEditors();
+            else hideFloatingEditor();
+            cx.notify();
+          }))
+          .when(!cfg.floatingEditor, (el) => el.child(row("set-ed-pos", "Editor Placement", cfg.editorPlacement, (_e, cx) => { updateIdeSettings({ editorPlacement: cycle(cfg.editorPlacement, ["center-left", "center-top", "right"]) }); cx.notify(); })))
           .child(row("set-cool-fresh", "Cool Inactive Fresh/LSP", cfg.coolInactiveFresh ? "On" : "Off", (_e, cx) => {
             const nextCool = !cfg.coolInactiveFresh;
             updateIdeSettings({ coolInactiveFresh: nextCool });
@@ -2402,6 +2453,9 @@ export default class IdeSidebar extends View {
 
   render(cx) {
     if (!checking()) this.syncWorkPane();
+    // panes() invalidates this view when a tab/space is restored or a late
+    // split materializes. Handle it immediately, not just on the slow tick.
+    if (this.editorSettingsReady && getIdeSettings().floatingEditor) this.removeDockedEditors();
     if (locationKey() !== this.context) this.refresh(cx);
     const t = theme();
     const tabBtn = (id, label) => {

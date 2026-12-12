@@ -9,6 +9,7 @@ const isImageFile = (file) => IMAGE_EXT_RE.test(String(file || ""));
 
 const DEFAULT_IDE_SETTINGS = {
   editorEngine: "fresh",          // "fresh" | "builtin" | "nvim" | "zed" | "vscode"
+  floatingEditor: false,
   editorPlacement: "center-left", // "center-left" | "center-top" | "right"
   iconTheme: "material",          // "material" | "emoji" | "minimal"
   sidebarWidth: 300,
@@ -242,7 +243,7 @@ function rememberOpenedFile(space, root, file, line) {
   all[key] = { ...prev, key, spaceName: space.name, machine: space.machine ?? null, cwd: root || space.folder, lastFiles: files.slice(0, 8), updatedAt: Date.now() };
   setShared("ide.ws.history", all);
   if (!sameTop) persistWsHistory(all);
-  labelEditorTerminalFile(space, root || space.folder, file, ln);
+  if (!getIdeSettings().floatingEditor) labelEditorTerminalFile(space, root || space.folder, file, ln);
 }
 
 const labeledEditorTerms = new Set();
@@ -473,7 +474,7 @@ function syncEditorRightClick(p, termsByAddr) {
 }
 
 function enforceTabEditorOrderAndMouse(tabId, cfg) {
-  if (!tabId) return false;
+  if (!tabId || getIdeSettings().floatingEditor) return false;
   const tabPanes = panes().filter((p) => p.tab === tabId);
   if (!tabPanes.length) return false;
   const termsByAddr = terminalMap();
@@ -718,6 +719,8 @@ function enqueueTerminalEditorJump(job, cx) {
 }
 
 async function respawnEditorPane(job, deadPane, cfg, cx) {
+  // A jump started in docked mode can finish after the setting changed.
+  if (getIdeSettings().floatingEditor) return;
   const tabPanes = panes().filter((p) => !job.activeTab || p.tab === job.activeTab);
   const termsByAddr = terminalMap();
   const trackedId = job.activeTab ? shared("ide.editor.paneByTab")?.[job.activeTab] : null;
@@ -754,6 +757,8 @@ async function respawnEditorPane(job, deadPane, cfg, cx) {
 
 async function execTerminalEditorJump(job, cx) {
   const cfg = getIdeSettings();
+  if (job.kind === "floating") return openFloatingFresh(job, cx);
+  if (cfg.floatingEditor) return;
   const resolveEditorPane = () => {
     const tabPanes = panes().filter((p) => !job.activeTab || p.tab === job.activeTab);
     const termsByAddr = terminalMap();
@@ -782,6 +787,7 @@ async function execTerminalEditorJump(job, cx) {
     }
   }
 
+  if (getIdeSettings().floatingEditor) return;
   const edPane = cur.pane;
   if (!edPane || !edPane.terminal) {
     await respawnEditorPane(job, edPane, cfg, cx);
@@ -858,6 +864,7 @@ function resolveReplaceAndTarget(tabPanes, activeTab, existingEd, trackedId, ter
 }
 
 function replacePaneAndSplit({ victim, survivor, dir, splitOpts, tabPanes, activeTab, cfg, cx }) {
+  if (getIdeSettings().floatingEditor) return;
   setShared("ide.editor.spawning", { tab: activeTab, at: Date.now(), beforeIds: tabPanes.map((p) => p.pane) });
   if (victim && survivor && victim.pane !== survivor.pane) {
     // Close victim BEFORE splitting survivor so survivor returns to 1.0 first and splits cleanly 50/50.
@@ -873,6 +880,92 @@ function replacePaneAndSplit({ victim, survivor, dir, splitOpts, tabPanes, activ
   swapToCenter(cfg, cx, activeTab);
 }
 
+function showEditorPopup(payload) {
+  if (getIdeSettings().floatingEditor) hideFloatingEditor();
+  setShared("ide.editor.open", payload);
+  if (!shared("ide.diff.overlay")) {
+    const id = openOverlay({ mod: "ide-editor", kind: "popup", at: "top", offset: 24, width: 0.90, height: 0.88, props: payload });
+    setShared("ide.diff.overlay", id);
+  }
+}
+
+function hideFloatingEditor() {
+  const floating = shared("ide.editor.window");
+  if (floating?.id) {
+    setShared("ide.editor.window", null);
+    closeOverlay(floating.id);
+  }
+  // Invalidate an in-flight launch without reusing its sequence number.
+  const jump = shared("ide.terminalEditor.jump");
+  if (jump?.kind === "floating") setShared("ide.terminalEditor.jump", { seq: jump.seq, kind: "cancelled" });
+}
+
+function freshSession(term) {
+  const argv = term?.foreground?.argv ?? [];
+  const idx = argv.indexOf("-a");
+  if (idx < 0 || !/(^|\/)fresh$/.test(argv[0])) return null;
+  return argv[idx + 1] ?? null;
+}
+
+async function openFloatingFresh(job, cx) {
+  const { activeTab, daemonName, target, root, on, file, line } = job;
+  const current = () => {
+    const jump = shared("ide.terminalEditor.jump");
+    return jump?.kind === "floating" && jump.seq === job.seq && getIdeSettings().floatingEditor &&
+      spaces().find((s) => s.active)?.tabs?.find((t) => t.active)?.id === activeTab;
+  };
+  if (!current()) return;
+  try {
+    // Parked clients keep their buffers, including unsaved edits. Match the
+    // actual Fresh session, not a pane id that may now belong to a shell.
+    const live = terminals().find((t) => t.state === "live" &&
+      (t.address.includes("/") ? t.address.split("/")[0] : null) === on &&
+      (freshSession(t) === daemonName || t.labels?.["ide.float-session"] === daemonName));
+    let addr = live?.address;
+    if (addr) {
+      const res = await runFreshOpenAttached(daemonName, target, root, on);
+      if (!current()) return;
+      if (res?.code !== 0 || res.stdout?.includes("Version mismatch")) throw new Error("Fresh session unavailable");
+    } else {
+      // No keep, herdr.space or herdr.tab: the host must never adopt this
+      // terminal into the tab tree, even for one frame during startup.
+      const args = ["run", "--json", "--bg", "--no-parent", "--no-notify", "--cwd", root,
+        "--label", `ide.float-session=${daemonName}`];
+      if (on) args.push("--on", on);
+      args.push("--", "bash", "-lc", freshLaunchBash(root, daemonName, target));
+      const result = await hc(args);
+      addr = result.code === 0 && JSON.parse(result.stdout)?.address;
+      if (!addr) throw new Error("Cannot start Fresh");
+      if (on && !addr.includes("/")) addr = `${on}/${addr}`;
+      // Wait for core discovery even if a second click is queued, so it
+      // reuses this client rather than launching another one.
+      for (let i = 0; i < 30; i++) {
+        const term = terminals().find((t) => t.address === addr);
+        if (term?.state === "live" && freshSession(term) === daemonName) break;
+        if (term?.state === "finished" || i === 29) throw new Error("Fresh did not start");
+        await cx.sleep(100);
+      }
+    }
+    if (!current()) return;
+    // Herdr 0.1.21 cannot pane.focus a terminal inside a window. Reuse
+    // the window so repeated jumps preserve keyboard focus when it has it.
+    const prev = shared("ide.editor.window");
+    if (prev?.addr !== addr) {
+      const id = openOverlay({ kind: "window", key: "ide-floating-editor", width: 0.90, height: 0.88,
+        layout: { type: "column", children: [
+          { type: "block", size: { px: 30 }, content: { mod: "ide-floating-header", props: { terminal: addr } } },
+          { type: "block", content: { terminal: addr } },
+        ] },
+      });
+      setShared("ide.editor.window", { id, addr, activeTab, root, daemonName });
+    }
+  } catch (err) {
+    if (!current()) return;
+    notify({ title: "Fresh", body: `${err?.message ?? err} · Using built-in editor`, level: "warning", timeout: 3500 });
+    showEditorPopup({ kind: "file", root, on, file, line, seq: (shared("ide.editor.open")?.seq ?? 0) + 1 });
+  }
+}
+
 function openInCenterEditor({ file, root, on, line, direct }, cx) {
   if (isImageFile(file)) {
     const seq = (shared("ide.editor.open")?.seq ?? 0) + 1;
@@ -884,31 +977,43 @@ function openInCenterEditor({ file, root, on, line, direct }, cx) {
       on: on ?? null,
       seq,
     };
-    setShared("ide.editor.open", payload);
-    if (!shared("ide.diff.overlay")) {
-      openOverlay({ mod: "ide-editor", kind: "popup", at: "top", offset: 24, width: 0.90, height: 0.88, props: payload });
-    }
-    return;
+    return showEditorPopup(payload);
   }
   const cfg = getIdeSettings();
+  const space = spaces().find((s) => s.active);
+  const activeTab = space?.tabs?.find((t) => t.active)?.id;
+  const ln = line && line > 1 ? line : 1;
+  rememberOpenedFile(space, root, file, line);
+  publishActiveFile(file, root, on ?? null);
+  const wantFresh = cfg.editorEngine === "fresh" && (on !== null || win()?.platform !== "windows");
+  if (cfg.floatingEditor && (!wantFresh || !activeTab || !shared("ide.sidebar.alive"))) {
+    return showEditorPopup({ kind: "file", file, root, on: on ?? null, line: ln, seq: (shared("ide.editor.open")?.seq ?? 0) + 1 });
+  }
   const diffOverlay = shared("ide.diff.overlay");
   if (diffOverlay) {
     setShared("ide.diff.overlay", null);
     closeOverlay(diffOverlay);
   }
-  const space = spaces().find((s) => s.active);
-  const activeTab = space?.tabs?.find((t) => t.active)?.id;
-  const tabPanes = panes().filter((p) => !activeTab || p.tab === activeTab);
-  const termsByAddr = terminalMap();
-
-  rememberOpenedFile(space, root, file, line);
-  publishActiveFile(file, root, on ?? null);
+  const absPath = file.startsWith("/") ? file : `${root.replace(/\/+$/, "")}/${file}`;
+  const target = ln > 1 ? `${absPath}:${ln}` : absPath;
+  if (cfg.floatingEditor) {
+    // Search, recent files and link handlers can disappear immediately after
+    // dispatch. Only the long-lived sidebar owns the asynchronous launch.
+    setShared("ide.terminalEditor.jump", {
+      kind: "floating", seq: (shared("ide.terminalEditor.jump")?.seq ?? 0) + 1,
+      activeTab, on: on ?? null, root, file, line: ln, target,
+      daemonName: `ide-${shortHash(`${activeTab}:${root}`)}`,
+    });
+    return;
+  }
 
   if (cfg.editorEngine === "vscode" || cfg.editorEngine === "zed") {
     openExternalEditor(cfg.editorEngine, file, root, on, line);
     return;
   }
 
+  const tabPanes = panes().filter((p) => !activeTab || p.tab === activeTab);
+  const termsByAddr = terminalMap();
   const paneMap = { ...(shared("ide.editor.paneByTab") ?? {}) };
   const trackedId = activeTab ? paneMap[activeTab] : null;
   const spawning = shared("ide.editor.spawning");
@@ -923,10 +1028,6 @@ function openInCenterEditor({ file, root, on, line, direct }, cx) {
   const existingEd = editorPanes[0] ?? null;
   const { replaceShell, targetPane } = resolveReplaceAndTarget(tabPanes, activeTab, existingEd, trackedId, termsByAddr);
 
-  const absPath = file.startsWith("/") ? file : `${root.replace(/\/+$/, "")}/${file}`;
-  const ln = line && line > 1 ? line : 1;
-  const target = ln > 1 ? `${absPath}:${ln}` : absPath;
-  const wantFresh = cfg.editorEngine === "fresh" && (on !== null || win()?.platform !== "windows");
   const wantNvim = cfg.editorEngine === "nvim" && (on !== null || win()?.platform !== "windows");
 
   if (!existingEd && spawningHere) {
@@ -1074,13 +1175,7 @@ function openDiffInCenterEditor({ title, file, staged, untracked, ref, isStash, 
   };
   // Keep external terminal editors (Fresh/Nvim) alive in the center pane instead
   // of closing and re-splitting panes on every file <-> diff switch.
-  if (cfg.editorEngine !== "builtin") {
-    setShared("ide.editor.open", payload);
-    if (!shared("ide.diff.overlay")) {
-      openOverlay({ mod: "ide-editor", kind: "popup", at: "top", offset: 24, width: 0.90, height: 0.88, props: payload });
-    }
-    return;
-  }
+  if (cfg.floatingEditor || cfg.editorEngine !== "builtin") return showEditorPopup(payload);
   const space = spaces().find((s) => s.active);
   const activeTab = space?.tabs?.find((t) => t.active)?.id;
   const tabPanes = panes().filter((p) => !activeTab || p.tab === activeTab);
