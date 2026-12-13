@@ -140,7 +140,11 @@ function formatBytes(b) {
 
 export default class IdeEditor extends View {
   init(p, cx) {
-    this.isOverlay = Boolean(p?.overlay || props()?.overlay);
+    this.overlayId = p?.overlay ?? props()?.overlay;
+    this.isOverlay = Boolean(this.overlayId);
+    this.imageWindow = this.isOverlay && (p?.kind ?? props()?.kind) === "image";
+    this.overlayKey = this.imageWindow ? "ide.image.overlay" : "ide.diff.overlay";
+    this.requestKey = this.imageWindow ? "ide.image.open" : "ide.editor.open";
     this.tabs = []; // [{ key, kind: "file"|"diff"|"image", ... }]
     this.activeKey = null;
     this.editing = true;
@@ -160,12 +164,12 @@ export default class IdeEditor extends View {
     if (checking()) return;
 
     if (this.isOverlay) {
-      setShared("ide.diff.overlay", p?.overlay ?? props()?.overlay);
+      setShared(this.overlayKey, this.overlayId);
       this.handle.focus();
-      cx.timer.after(300, () => this.handle.focus());
+      if (!this.imageWindow) cx.timer.after(300, () => this.handle.focus());
     }
 
-    const req = shared("ide.editor.open");
+    const req = shared(this.requestKey);
     const initReq = req?.root && (req?.file || req?.ref) ? req : p;
     if (req?.seq) this.lastSeq = req.seq;
     if (initReq?.root && (initReq?.file || initReq?.ref)) {
@@ -175,21 +179,23 @@ export default class IdeEditor extends View {
   }
 
   async close(_cx) {
-    if (!this.isOverlay) return;
+    if (!this.isOverlay || this.closed) return;
+    this.closed = true;
     for (const tb of this.tabs) {
       if (tb.imgCacheAbs) unlink(tb.imgCacheAbs).catch(() => {});
     }
-    const id = props()?.overlay;
-    if (shared("ide.diff.overlay") === id) setShared("ide.diff.overlay", null);
-    closeOverlay(id);
+    if (shared(this.overlayKey) === this.overlayId) setShared(this.overlayKey, null);
+    closeOverlay(this.overlayId);
   }
 
   pollOpenRequest(cx) {
-    const req = shared("ide.editor.open");
+    const req = shared(this.requestKey);
     if (req?.seq && req.seq !== this.lastSeq && req.root && (req.file || req.ref)) {
       this.lastSeq = req.seq;
       this.openRequest(req, cx);
     }
+    // An image window owns a cached snapshot until the user dismisses it.
+    if (this.imageWindow) return;
     const del = shared("ide.editor.deletedFiles");
     if (del?.seq && del.seq !== this.lastDeletedSeq) {
       this.lastDeletedSeq = del.seq;
@@ -564,8 +570,14 @@ export default class IdeEditor extends View {
       .id("ide-editor-pane")
       .track_focus(this.handle)
       .w_full()
-      .when(this.isOverlay, (el) => el.h(overlayH))
-      .when(!this.isOverlay, (el) => el.size_full().min_h(0))
+      .when(this.isOverlay && !this.imageWindow, (el) => el.h(overlayH))
+      .when(!this.isOverlay || this.imageWindow, (el) => el.size_full().min_h(0))
+      .when(this.imageWindow, (el) => el
+        .on_mouse_down_out((_e, cx) => this.close(cx))
+        .on_mouse_down("left", (_e, cx) => {
+          this.handle.focus();
+          cx.stop_propagation();
+        }))
       .bg(t.background)
       .text_color(t.foreground)
       .on_key_down((e, cx) => {

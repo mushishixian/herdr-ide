@@ -887,6 +887,22 @@ function replacePaneAndSplit({ victim, survivor, dir, splitOpts, tabPanes, activ
 
 function showEditorPopup(payload) {
   if (getIdeSettings().floatingEditor) hideFloatingEditor();
+  if (payload.kind === "image") {
+    // A popup is dismissed by the host on blur. Keep the preview independent
+    // of editor requests (including automatic restores on a focus change).
+    const popup = shared("ide.diff.overlay");
+    if (popup) {
+      setShared("ide.diff.overlay", null);
+      closeOverlay(popup);
+    }
+    setShared("ide.image.open", payload);
+    if (!shared("ide.image.overlay")) {
+      const id = openOverlay({ mod: "ide-editor", kind: "window", key: "ide-image-preview",
+        width: 0.90, height: 0.88, props: payload });
+      setShared("ide.image.overlay", id);
+    }
+    return;
+  }
   setShared("ide.editor.open", payload);
   if (!shared("ide.diff.overlay")) {
     const id = openOverlay({ mod: "ide-editor", kind: "popup", at: "top", offset: 24, width: 0.90, height: 0.88, props: payload });
@@ -973,7 +989,7 @@ async function openFloatingFresh(job, cx) {
 
 function openInCenterEditor({ file, root, on, line, direct }, cx) {
   if (isImageFile(file)) {
-    const seq = (shared("ide.editor.open")?.seq ?? 0) + 1;
+    const seq = (shared("ide.image.open")?.seq ?? 0) + 1;
     const payload = {
       kind: "image",
       title: String(file).split(/[\\/]/).pop() || "Image",

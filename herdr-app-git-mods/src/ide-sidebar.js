@@ -145,6 +145,7 @@ export default class IdeSidebar extends View {
     setShared("ide.recent.overlay", null);
     setShared("ide.glh.open", null);
     setShared("ide.diff.overlay", null);
+    setShared("ide.image.overlay", null);
     setShared("ide.editor.window", null);
     // Global keystrokes reach the sidebar (always shown) as <mod>.<command>
     // via keys.json: ctrl-tab switches recent files, and ctrl-alt-o relays the
