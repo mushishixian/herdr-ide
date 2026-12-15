@@ -141,13 +141,20 @@ export default class TerminalsBarGit extends View {
     const curBranch = shared("ide.branchBySpace")?.[space.id] || space.branch || null;
     const sync = shared("ide.gitSyncBySpace")?.[space.id] ?? { ahead: 0, behind: 0 };
     const firstTab = space.tabs?.[0];
-    if (firstTab && curBranch) {
+    if (firstTab) {
       const autoMap = { ...(shared("ide.tabAutoBranch") ?? {}) };
       const prevAuto = autoMap[firstTab.id];
-      if ((firstTab.name === "1" || (prevAuto && firstTab.name === prevAuto)) && firstTab.name !== curBranch) {
-        autoMap[firstTab.id] = curBranch;
+      if (curBranch) {
+        if ((firstTab.name === "1" || (prevAuto && firstTab.name === prevAuto)) && firstTab.name !== curBranch) {
+          autoMap[firstTab.id] = curBranch;
+          setShared("ide.tabAutoBranch", autoMap);
+          run("tab.rename", { id: firstTab.id, name: curBranch });
+        }
+      } else if (prevAuto && firstTab.name === prevAuto) {
+        // The space left its repo (or isn't one): undo the branch auto-name.
+        delete autoMap[firstTab.id];
         setShared("ide.tabAutoBranch", autoMap);
-        run("tab.rename", { id: firstTab.id, name: curBranch });
+        run("tab.rename", { id: firstTab.id, name: "" });
       }
     }
     const all = panes();

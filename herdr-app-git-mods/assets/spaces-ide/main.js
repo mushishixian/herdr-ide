@@ -896,6 +896,22 @@ export default class Spaces extends View {
     });
   }
 
+  // A space's folder can stop being a git repo (its pane cd'd elsewhere, or
+  // the repo was removed): drop the cached branch so the top bar and the
+  // auto-renamed first tab don't keep showing the old repo's branch.
+  clearBranchBySpace(key) {
+    const bySpace = { ...(shared("ide.branchBySpace") ?? {}) };
+    const ps = panes();
+    let changed = false;
+    for (const s of spaces()) {
+      if (where(s, ps) === key && s.id in bySpace) {
+        delete bySpace[s.id];
+        changed = true;
+      }
+    }
+    if (changed) setShared("ide.branchBySpace", bySpace);
+  }
+
   async check(key, cx) {
     const [on, cwd] = JSON.parse(key);
     this.checked[key] = Date.now();
@@ -912,6 +928,7 @@ export default class Spaces extends View {
           this.git[key] ??= null;
         } else {
           this.git[key] = null;
+          this.clearBranchBySpace(key);
         }
         return;
       }

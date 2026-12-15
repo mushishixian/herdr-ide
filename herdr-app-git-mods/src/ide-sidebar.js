@@ -186,7 +186,7 @@ export default class IdeSidebar extends View {
       }
       const { space, on: ctxOn } = getContext();
       if (space) {
-        recordWorkspaceSnapshot(space, this.root, this.view);
+        recordWorkspaceSnapshot(space, this.root || this.cwd, this.view);
         const activeTab = space.tabs?.find((t) => t.active)?.id;
         if (activeTab) {
           const tabPanes = panes().filter((p) => p.tab === activeTab);
@@ -320,7 +320,7 @@ export default class IdeSidebar extends View {
     const tab = space?.tabs?.find((t) => t.active);
     const tabPanes = panes().filter((p) => !tab || p.tab === tab.id);
     const editorPane = tabPanes.find((p) => isEditorPane(p, shared("ide.editor.paneByTab")?.[tab?.id]));
-    const root = (getIdeSettings().floatingEditor && (shared("ide.editor.window")?.root || this.root)) || editorPane?.cwd || space?.folder || "";
+    const root = (getIdeSettings().floatingEditor && (shared("ide.editor.window")?.root || this.root)) || editorPane?.cwd || this.root || this.cwd || space?.folder || "";
     const files = shared("ide.ws.history")?.[wsHistoryKey(space, root)]?.lastFiles ?? [];
     if (!files.length) {
       notify({ title: "Recent files", body: "Open a file first.", level: "info", timeout: 2500 });
@@ -627,6 +627,23 @@ export default class IdeSidebar extends View {
     });
   }
 
+  resetGitState() {
+    this.branch = null;
+    this.ahead = 0;
+    this.behind = 0;
+    this.hasUpstream = false;
+    this.conflicts = [];
+    this.staged = [];
+    this.unstaged = [];
+    this.commits = [];
+    this.stashes = [];
+    this.marks = {};
+    this.lastStatusRaw = null;
+    this.lastLogRaw = null;
+    this.lastStashRaw = null;
+    this.confirmGit = null;
+  }
+
   refresh(cx, opts = {}) {
     if (!checking()) this.syncWorkPane();
     const { cwd, on, space } = getContext();
@@ -642,7 +659,7 @@ export default class IdeSidebar extends View {
       this.entries = new Map();
       this.folders = new Set();
       this.pendingFolders = new Set();
-      this.marks = {};
+      this.resetGitState();
       this.watched = null;
       this.error = null;
       this.note = null;
@@ -718,9 +735,30 @@ export default class IdeSidebar extends View {
         const cfgNow = getIdeSettings();
         this.root = top?.code === 0 ? top.stdout.trim() : null;
         const base = this.root || cwd;
+        if (!this.root) {
+          // Not a repo: don't keep a previous repo's branch/counts or the
+          // space's stale shared branch (the top bar reads that first).
+          this.resetGitState();
+          const activeSp0 = spaces().find((s) => s.active);
+          if (activeSp0?.id) {
+            const bySpace = { ...(shared("ide.branchBySpace") ?? {}) };
+            if (activeSp0.id in bySpace) {
+              delete bySpace[activeSp0.id];
+              setShared("ide.branchBySpace", bySpace);
+            }
+            const syncBy = { ...(shared("ide.gitSyncBySpace") ?? {}) };
+            if (activeSp0.id in syncBy) {
+              delete syncBy[activeSp0.id];
+              setShared("ide.gitSyncBySpace", syncBy);
+            }
+          }
+        }
         this.watch(base, cx);
 
-        const prevSnap = shared("ide.ws.history")?.[wsHistoryKey(space, this.root)] ?? null;
+        // History follows the live folder (cwd), not the space's creation
+        // folder: a space whose panes cd'd elsewhere must not inherit the old
+        // repo's lastFiles/lastView.
+        const prevSnap = shared("ide.ws.history")?.[wsHistoryKey(space, base)] ?? null;
         let restoredExplorerView = false;
         const firstVisit = Boolean(switched && space && !this.autoTriedSpaces.has(space.id));
         if (firstVisit) {
@@ -730,7 +768,7 @@ export default class IdeSidebar extends View {
             restoredExplorerView = this.view === "explorer";
           }
         }
-        const snap = recordWorkspaceSnapshot(space, this.root, this.view);
+        const snap = recordWorkspaceSnapshot(space, base, this.view);
         if (restoredExplorerView && !this.entries.size && !this.loadingExplorer) {
           this.refresh(cx);
         }
@@ -897,6 +935,10 @@ export default class IdeSidebar extends View {
       return null;
     }
     raw = raw.replace(/^\.\//, "");
+    // The explorer never lists .git; revealing a path inside it (e.g. a stale
+    // lastFiles entry ".git/MERGE_MSG") would expand a folder that cannot be
+    // listed and blank the whole tree with "Cannot list folder".
+    if (raw.split("/").includes(".git")) return null;
     return raw || null;
   }
 
