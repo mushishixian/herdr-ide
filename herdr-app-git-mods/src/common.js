@@ -384,6 +384,11 @@ function isDeadEditorShell(p, termsByAddr) {
   if (term.labels["ide.editor_file"] && !term.labels["ide.agent"] && !term.labels["ide.agent_session"]) {
     return !p.program || Boolean(p.program.shell);
   }
+  // Floating-editor terminals resurrect as panes after a core/app restart with
+  // only ide.float-session to identify them; they are not docked editors.
+  if (term.labels["ide.float-session"] && !term.labels["ide.agent"] && !term.labels["ide.agent_session"]) {
+    return !p.program || Boolean(p.program.shell);
+  }
   return false;
 }
 
@@ -2171,6 +2176,9 @@ function buildAgentResumeCommand(kind, sessionId, origArgv) {
       if (needsVal && i + 1 < rawArgv.length && !String(rawArgv[i + 1]).startsWith("-")) i++;
       continue;
     }
+    // The interactive shell wraps opencode and prepends --auto itself; keeping
+    // it here makes the wrapper emit it twice, which opencode rejects.
+    if (kind === "opencode" && flagName === "--auto") continue;
     if (!tok.startsWith("-")) continue; // drop positional prompt
     kept.push(tok);
     if (eqIdx < 0 && AGENT_VALUE_FLAGS.has(tok) && i + 1 < rawArgv.length) {
@@ -2200,13 +2208,34 @@ function buildAgentResumeCommand(kind, sessionId, origArgv) {
   return parts.map((p) => (/^[A-Za-z0-9_./:=+-]+$/.test(p) ? p : `'${sq(p)}'`)).join(" ");
 }
 
+// A pane title captured at first probe is often still the shell default
+// (terminal address) or the echoed command line; only real session titles
+// are worth persisting for display after a restart.
+function meaningfulAgentTitle(raw, kind) {
+  const t = String(raw || "").trim();
+  if (!t || t.length < 2) return null;
+  if (/^[~/]|^[A-Za-z]:[\\/]/.test(t)) return null;
+  if (/^[^\s@]+@[^\s:]+:/.test(t)) return null;
+  if (/^(?:[\w.-]+\/)?t\d[0-9a-z]*$/i.test(t)) return null;
+  if (/^(zsh|bash|sh|fish|dash|pwsh|powershell|cmd)$/i.test(t)) return null;
+  if (kind === "agy" && /^agy(?:\s|$)/i.test(t)) return null;
+  return t;
+}
+
 function saveAgentSessionBackup(entry) {
   if (!entry?.spaceId || !entry?.kind || !entry?.sessionId) return;
-  const key = `${entry.spaceId}:${entry.cwd || ""}`;
+  const title = meaningfulAgentTitle(entry.title, entry.kind);
+  const stored = title ? { ...entry, title } : { ...entry, title: null };
+  // Keyed by terminal too: several sessions can share one space+cwd, and a
+  // space-only key would let the last save clobber the others.
+  const key = `${entry.spaceId}:${entry.cwd || ""}:${entry.terminal || ""}`;
   const all = { ...(shared("ide.agent.sessions") ?? {}) };
+  for (const [k, v] of Object.entries(all)) {
+    if (k !== key && v?.terminal === entry.terminal && v?.sessionId === entry.sessionId) delete all[k];
+  }
   const prev = all[key];
-  if (prev && prev.sessionId === entry.sessionId && prev.cmd === entry.cmd && prev.terminal === entry.terminal && prev.title === entry.title) return;
-  all[key] = entry;
+  if (prev && prev.sessionId === stored.sessionId && prev.cmd === stored.cmd && prev.terminal === stored.terminal && (prev.title ?? null) === stored.title) return;
+  all[key] = stored;
   setShared("ide.agent.sessions", all);
   try {
     const path = `${appHome()}/agent-sessions.json`;
@@ -2263,8 +2292,8 @@ async function syncAgentSessions(cx) {
           cached.fgPid !== fgPid ||
           (!cached.sessionId && now - cached.checkedAt >= 6000) ||
           (cached.sessionId && t.labels?.["ide.agent_session"] !== cached.sessionId);
+        const pSpace = p.tab ? spaceByTab.get(p.tab) : null;
         if (needProbe) {
-          const pSpace = p.tab ? spaceByTab.get(p.tab) : null;
           toProbe.push({
             pane: p,
             term: t,
@@ -2275,6 +2304,31 @@ async function syncAgentSessions(cx) {
             spaceId: pSpace?.id || space.id,
             tabId: p.tab || activeTab,
           });
+        } else if (cached?.sessionId && t.labels?.["ide.agent_cmd"]) {
+          // Session already labelled: the title saved at first probe may have
+          // been the shell default. Refresh the backup once the agent's real
+          // title appears, without re-running the python probe.
+          const good = meaningfulAgentTitle(p.title, kind);
+          if (good && cached.title !== good) {
+            const saved = Object.values(shared("ide.agent.sessions") ?? {}).find(
+              (e) => e?.sessionId === cached.sessionId && e?.terminal === t.address,
+            );
+            if (!saved || meaningfulAgentTitle(saved.title, kind) !== good) {
+              const labelCmd = t.labels["ide.agent_cmd"];
+              saveAgentSessionBackup({
+                spaceId: pSpace?.id || space.id,
+                tabId: p.tab || activeTab,
+                terminal: t.address,
+                kind,
+                sessionId: cached.sessionId,
+                cmd: kind === "opencode" ? labelCmd.replace(/ --auto(?=\s|$)/g, "") : labelCmd,
+                cwd: t.labels["ide.agent_cwd"] || t.foreground?.cwd || t.cwd || pSpace?.folder || space.folder || "",
+                title: good,
+                updatedAt: Date.now(),
+              });
+            }
+            agentProbeCache.set(t.address, { ...cached, title: good });
+          }
         }
         continue;
       }
@@ -2362,7 +2416,11 @@ async function syncAgentSessions(cx) {
       await hc(["label", item.term.address, `ide.agent_shell_pid=${curPid}`]).catch(() => {});
       if (cx?.sleep && item.term.turn === 0) await cx.sleep(350);
       const savedCwd = item.lbl["ide.agent_cwd"];
-      const cmd = item.lbl["ide.agent_cmd"];
+      // Labels written before the resume-command fix may still carry --auto,
+      // which the shell's opencode wrapper would duplicate into a hard error.
+      const cmd = item.lbl["ide.agent"] === "opencode"
+        ? item.lbl["ide.agent_cmd"].replace(/ --auto(?=\s|$)/g, "")
+        : item.lbl["ide.agent_cmd"];
       const fullCmd = savedCwd && item.term.cwd && item.term.cwd !== savedCwd
         ? `cd '${sq(savedCwd)}' && ${cmd}`
         : cmd;

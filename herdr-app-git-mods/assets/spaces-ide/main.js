@@ -183,6 +183,7 @@ function cleanAgentTitle(rawTitle, kind, folderName) {
   const raw = String(rawTitle || "").trim();
   if (!raw) return "";
   if (/^[~/]|^[A-Za-z]:\\/.test(raw) || /^[^\s@]+@[^\s:]+:/.test(raw)) return "";
+  if (/^(?:[\w.-]+\/)?t\d[0-9a-z]*$/i.test(raw)) return "";
   if (kind === "agy" && /^agy(?:\s|$)/i.test(raw)) return "";
 
   let t = cleanPrefix(raw);
@@ -1024,7 +1025,12 @@ export default class Spaces extends View {
         !used.has(e),
     );
     if (!fresh.length) return null;
-    const pick = (list) => list.find((e) => !used.has(e)) ?? null;
+    const pick = (list) =>
+      list.find((e) => e.terminal === p.terminal && e.title) ||
+      list.find((e) => e.terminal === p.terminal) ||
+      list.find((e) => e.title) ||
+      list.find((e) => !used.has(e)) ||
+      null;
     const hit =
       (cwdN ? pick(fresh.filter((e) => e.spaceId === w.id && normPath(e.cwd || "") === cwdN)) : null) ||
       (cwdN ? pick(fresh.filter((e) => e.tabId === p.tab && normPath(e.cwd || "") === cwdN)) : null) ||
@@ -1203,7 +1209,7 @@ export default class Spaces extends View {
         : null;
       const cleanedOsc = cleanAgentTitle(p.title, kind, base(cwd));
       const title = terminalSession
-        ? cachedAgentTitle || terminalTitle(p, w)
+        ? cachedAgentTitle || (cachedAgent ? cachedMeta?.label || cachedAgent.kind : null) || terminalTitle(p, w)
         : (kind === "agy" ? cachedTitle : cleanedOsc || cachedTitle) || meta?.label || p.program?.name || "Agent";
 
       grp.items.push({

@@ -388,8 +388,9 @@ export default class IdeSidebar extends View {
         if (!term || p.program?.agent || labels["ide.agent"] || labels["ide.agent_session"] ||
             labels["ide.agent_active"] === "1" || labels["ide.bottom-space"] || labels["ide.bottom-for"]) continue;
         const managed = /^ide-[a-f0-9]{8}$/.test(freshSession(term) ?? "") ||
-          term.foreground?.argv?.some((a) => /^\/tmp\/herdr-nvim-[a-f0-9]{8}\.sock$/.test(a));
-        const marked = labels["ide.editor"] === "1" || labels["ide.editor_file"] || labels["ide.fresh-ctx"] === "1";
+          term.foreground?.argv?.some((a) => /^\/tmp\/herdr-nvim-[a-f0-9]{8}\.sock$/.test(a)) ||
+          !!labels["ide.float-session"];
+        const marked = labels["ide.editor"] === "1" || labels["ide.editor_file"] || labels["ide.fresh-ctx"] === "1" || !!labels["ide.float-session"];
         if (!managed && !isDeadEditorShell(p, terms) && !((marked || tracked[p.tab] === p.pane) && isLiveEditor(p))) continue;
         if (detectAgentKindFromTerm(term, p)) continue;
         this.parkingEditors.set(p.pane, now);
