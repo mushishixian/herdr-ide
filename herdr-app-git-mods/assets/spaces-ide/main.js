@@ -311,6 +311,14 @@ if any(it.get("kind") == "agy" for it in items) and os.path.isfile(agy_db):
     except Exception:
         agy_conn = None
 
+opencode_conn = None
+opencode_db = os.path.expanduser("~/.local/share/opencode/opencode.db")
+if any(it.get("kind") == "opencode" for it in items) and os.path.isfile(opencode_db):
+    try:
+        opencode_conn = sqlite3.connect(f"file:{opencode_db}?mode=ro", uri=True)
+    except Exception:
+        opencode_conn = None
+
 codex_titles = None
 def get_codex_titles():
     global codex_titles
@@ -364,10 +372,24 @@ for it in items:
             pass
     elif kind == "codex" and sid:
         title = get_codex_titles().get(sid, "")
+    elif kind == "opencode" and sid and opencode_conn:
+        for tbl in ("session_v2", "session"):
+            try:
+                row = opencode_conn.execute(
+                    f"SELECT title FROM {tbl} WHERE id = ?",
+                    (sid,),
+                ).fetchone()
+            except Exception:
+                row = None
+            if row and row[0]:
+                title = row[0]
+                break
     res[addr] = {"sessionId": sid or None, "title": title or None}
 
 if agy_conn:
     agy_conn.close()
+if opencode_conn:
+    opencode_conn.close()
 print(json.dumps(res))
 `;
 
@@ -596,8 +618,11 @@ export default class Spaces extends View {
       if (!s) continue;
       const tm = termByAddr.get(p.terminal);
       const agInfo = agentByPane.get(p.pane);
-      const kind = detectKind(p, tm, agInfo);
-      if (kind !== "agy" && kind !== "codex") continue;
+      // Bare shells left by a restart have no detectable agent, but their
+      // labels still name the last session; probe those too so the greyed
+      // row can show the real session title before the pane is opened.
+      const kind = detectKind(p, tm, agInfo) || tm?.labels?.["ide.agent"] || null;
+      if (kind !== "agy" && kind !== "codex" && kind !== "opencode") continue;
       // Codex usually sets its own OSC title; only look up session_index when it has none.
       if (kind === "codex" && cleanAgentTitle(p.title, kind, base(s.folder || place(s, ps)))) continue;
 
@@ -1015,14 +1040,18 @@ export default class Spaces extends View {
   // Last session hint for an idle terminal: matches a saved agent session by
   // space+cwd (most meaningful), then tab, then terminal address (useful only
   // when herdr-core kept its addresses). Dimmed icon only; never a status.
-  cachedAgentFor(p, w, cwd, saved, used) {
+  cachedAgentFor(p, w, cwd, saved, used, liveTerms) {
     const now = Date.now();
     const cwdN = normPath(cwd || "");
     const fresh = saved.filter(
       (e) =>
         e && typeof e === "object" && e.kind && e.sessionId &&
         typeof e.updatedAt === "number" && now - e.updatedAt <= 30 * 86400000 &&
-        !used.has(e),
+        !used.has(e) &&
+        // A backup whose terminal is alive as a different pane belongs to
+        // that pane's row; inheriting it here would show the same session
+        // twice in one space (its own backup may have been lost/overwritten).
+        (!e.terminal || e.terminal === p.terminal || !liveTerms?.has(e.terminal)),
     );
     if (!fresh.length) return null;
     const pick = (list) =>
@@ -1187,10 +1216,20 @@ export default class Spaces extends View {
       }
 
       const meta = AGENT_META[kind];
-      const cachedAgent =
+      let cachedAgent =
         terminalSession && !this.termAgent[p.terminal] && tm?.labels?.["ide.agent_active"] !== "0"
-          ? this.cachedAgentFor(p, w, cwd, savedSessions, usedSaved)
+          ? this.cachedAgentFor(p, w, cwd, savedSessions, usedSaved, byTerm)
           : null;
+      // No surviving backup (lost to key collisions, panes sharing a cwd):
+      // the core terminal labels still identify this pane's own last session.
+      if (!cachedAgent && terminalSession && tm?.labels?.["ide.agent"] && tm?.labels?.["ide.agent_session"]) {
+        cachedAgent = {
+          kind: tm.labels["ide.agent"],
+          sessionId: tm.labels["ide.agent_session"],
+          title: null,
+          terminal: p.terminal,
+        };
+      }
       const cachedMeta = cachedAgent ? AGENT_META[cachedAgent.kind] : null;
       const iconSpec = terminalSession
         ? cachedMeta
@@ -1210,7 +1249,7 @@ export default class Spaces extends View {
       const cleanedOsc = cleanAgentTitle(p.title, kind, base(cwd));
       const title = terminalSession
         ? cachedAgentTitle || (cachedAgent ? cachedMeta?.label || cachedAgent.kind : null) || terminalTitle(p, w)
-        : (kind === "agy" ? cachedTitle : cleanedOsc || cachedTitle) || meta?.label || p.program?.name || "Agent";
+        : (kind === "agy" || kind === "opencode" ? cachedTitle : cleanedOsc || cachedTitle) || meta?.label || p.program?.name || "Agent";
 
       grp.items.push({
         space: w,
@@ -1466,8 +1505,9 @@ export default class Spaces extends View {
           .min_w(0)
           .truncate()
           .text_size(12)
-          .when(bright, (el) => el.font_medium().text_color(t.foreground))
-          .when(!bright, (el) => el.text_color(t.muted))
+          .when(bright && !spec.cached, (el) => el.font_medium().text_color(t.foreground))
+          .when(!bright && !spec.cached, (el) => el.text_color(t.muted))
+          .when(spec.cached, (el) => el.text_color(t.dim))
           .child(it.title),
       )
       .when(Boolean(tailEl), (el) => el.child(tailEl));

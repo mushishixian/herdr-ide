@@ -2133,6 +2133,7 @@ print(json.dumps({it["address"]: probe_one(it) for it in items}))
 const agentProbeCache = new Map(); // addr -> { fgPid, sessionId, shellPid, checkedAt }
 const reconnectedShells = new Set(); // `${addr}:${shellPid}`
 let agentSyncBusy = false;
+let agentSyncPending = false;
 let lastAgentSyncSig = "";
 let lastAgentSyncAt = 0;
 
@@ -2244,7 +2245,7 @@ function saveAgentSessionBackup(entry) {
 }
 
 async function syncAgentSessions(cx) {
-  if (agentSyncBusy) return;
+  if (agentSyncBusy) { agentSyncPending = true; return; }
   const space = spaces().find((s) => s.active);
   const activeTab = space?.tabs?.find((t) => t.active)?.id;
   if (!space || !activeTab) return;
@@ -2264,7 +2265,9 @@ async function syncAgentSessions(cx) {
   if (!tabPanes.length) tabPanes = panes().filter((p) => p.tab === activeTab);
   if (!tabPanes.length) return;
   const termsByAddr = terminalMap();
-  const syncSig = tabPanes.map((p) => {
+  // activeTab is part of the signature: switching focus must re-run the sync
+  // immediately (first-focus heal), not wait out the 10s debounce below.
+  const syncSig = activeTab + "|" + tabPanes.map((p) => {
     const t = p.terminal ? termsByAddr.get(p.terminal) : null;
     return `${p.terminal ?? ""}:${t?.foreground?.pid ?? ""}:${t?.foreground?.name ?? ""}:${t?.labels?.["ide.agent_session"] ?? ""}`;
   }).join(";");
@@ -2343,46 +2346,8 @@ async function syncAgentSessions(cx) {
       }
     }
 
-    if (toProbe.length && (on !== null || win()?.platform !== "windows")) {
-      const payload = toProbe.map((x) => ({ address: x.term.address, pid: x.fgPid, kind: x.kind, cwd: x.cwd, argv: x.argv }));
-      const r = await exec("python3", ["-c", AGENT_SESSION_PROBE_PY, JSON.stringify(payload)], { on, timeout: 4000 }).catch(() => null);
-      let resMap = null;
-      if (r?.code === 0 && r.stdout) {
-        try { resMap = JSON.parse(r.stdout); } catch {}
-      }
-      for (const item of toProbe) {
-        const info = resMap?.[item.term.address];
-        const sessionId = info?.sessionId || null;
-        const shellPid = item.term.pid ?? info?.shellPid ?? null;
-        agentProbeCache.set(item.term.address, { fgPid: item.fgPid, sessionId, shellPid, checkedAt: Date.now() });
-        if (!sessionId) continue;
-
-        const cmd = buildAgentResumeCommand(item.kind, sessionId, item.argv);
-        const lbl = item.term.labels ?? {};
-        const updates = [];
-        if (lbl["ide.agent"] !== item.kind) updates.push(`ide.agent=${item.kind}`);
-        if (lbl["ide.agent_session"] !== sessionId) updates.push(`ide.agent_session=${sessionId}`);
-        if (lbl["ide.agent_cmd"] !== cmd) updates.push(`ide.agent_cmd=${cmd}`);
-        if (item.cwd && lbl["ide.agent_cwd"] !== item.cwd) updates.push(`ide.agent_cwd=${item.cwd}`);
-        if (shellPid && lbl["ide.agent_shell_pid"] !== String(shellPid)) updates.push(`ide.agent_shell_pid=${shellPid}`);
-        if (lbl["ide.agent_active"] !== "1") updates.push("ide.agent_active=1");
-        if (updates.length) {
-          await hc(["label", item.term.address, ...updates]).catch(() => {});
-        }
-        saveAgentSessionBackup({
-          spaceId: item.spaceId || space.id,
-          tabId: item.tabId || activeTab,
-          terminal: item.term.address,
-          kind: item.kind,
-          sessionId,
-          cmd,
-          cwd: item.cwd,
-          title: item.pane?.title || null,
-          updatedAt: Date.now(),
-        });
-      }
-    }
-
+    // Heal first: reconnecting the focused tab is user-visible latency, while
+    // probing live agents is bookkeeping that can run after the send.
     for (const item of toReconnect) {
       if (item.pane.tab !== activeTab) continue; // heal on first focus of the tab only
       let curPid = item.term.pid ?? null;
@@ -2435,8 +2400,52 @@ async function syncAgentSessions(cx) {
         });
       }
     }
+
+    if (toProbe.length && (on !== null || win()?.platform !== "windows")) {
+      const payload = toProbe.map((x) => ({ address: x.term.address, pid: x.fgPid, kind: x.kind, cwd: x.cwd, argv: x.argv }));
+      const r = await exec("python3", ["-c", AGENT_SESSION_PROBE_PY, JSON.stringify(payload)], { on, timeout: 4000 }).catch(() => null);
+      let resMap = null;
+      if (r?.code === 0 && r.stdout) {
+        try { resMap = JSON.parse(r.stdout); } catch {}
+      }
+      for (const item of toProbe) {
+        const info = resMap?.[item.term.address];
+        const sessionId = info?.sessionId || null;
+        const shellPid = item.term.pid ?? info?.shellPid ?? null;
+        agentProbeCache.set(item.term.address, { fgPid: item.fgPid, sessionId, shellPid, checkedAt: Date.now() });
+        if (!sessionId) continue;
+
+        const cmd = buildAgentResumeCommand(item.kind, sessionId, item.argv);
+        const lbl = item.term.labels ?? {};
+        const updates = [];
+        if (lbl["ide.agent"] !== item.kind) updates.push(`ide.agent=${item.kind}`);
+        if (lbl["ide.agent_session"] !== sessionId) updates.push(`ide.agent_session=${sessionId}`);
+        if (lbl["ide.agent_cmd"] !== cmd) updates.push(`ide.agent_cmd=${cmd}`);
+        if (item.cwd && lbl["ide.agent_cwd"] !== item.cwd) updates.push(`ide.agent_cwd=${item.cwd}`);
+        if (shellPid && lbl["ide.agent_shell_pid"] !== String(shellPid)) updates.push(`ide.agent_shell_pid=${shellPid}`);
+        if (lbl["ide.agent_active"] !== "1") updates.push("ide.agent_active=1");
+        if (updates.length) {
+          await hc(["label", item.term.address, ...updates]).catch(() => {});
+        }
+        saveAgentSessionBackup({
+          spaceId: item.spaceId || space.id,
+          tabId: item.tabId || activeTab,
+          terminal: item.term.address,
+          kind: item.kind,
+          sessionId,
+          cmd,
+          cwd: item.cwd,
+          title: item.pane?.title || null,
+          updatedAt: Date.now(),
+        });
+      }
+    }
   } finally {
     agentSyncBusy = false;
+    if (agentSyncPending) {
+      agentSyncPending = false;
+      syncAgentSessions(cx).catch(() => {});
+    }
   }
 }
 
