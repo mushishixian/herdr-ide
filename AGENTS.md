@@ -84,6 +84,7 @@ cd herdr-app-git-mods
 - **popup 都是固定尺寸 overlay**（`mod.json` 的 `overlay.height`）。长内容要按行数算高度，并用 `div().relative().h(n)` 包 `div().absolute().inset_0().overflow_y_scroll()` 内部滚动，否则会被裁掉（AI commit 弹窗即此修法）。
 - `deploy.ps1` 用 `ConvertTo-Json` 重写 `mod.json`，会重排字段顺序，属正常。
 - `assets/spaces-ide`、`assets/terminals-bar-git` 是**从运行中的 mods 复制回来**的（`export-bundle.ps1` 负责），所以改完要先部署再 export 才能保持一致。
+- **git 锁（`index.lock` 时有时无）**：只读 git 命令必须带 `--no-optional-locks`（`ide-sidebar` 的 `READ` 常量、`common.js` 的 `GIT_READ_FLAGS`），裸 `git diff/status` 会为刷新 index 拿可选锁，和 agent/终端的写命令相撞；AI 管道写命令对 `.lock` 错误自动重试 3 次、超时给 120s（herdr exec 默认 30s 会把 commit/add 杀在半路留死锁，含 git-lfs 的仓库尤其）。`.git/herdr-sidebar-ignored.lock` 是 Rust 插件的 flock 文件（空文件常驻属正常），不是 git 的锁，别误删 index.lock 之外的东西。
 
 ## 安全
 

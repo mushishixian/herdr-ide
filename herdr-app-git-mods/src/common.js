@@ -1573,7 +1573,28 @@ async function postAiCommitJson(url, apiKey, bodyObj) {
   }
 }
 
+// herdr's exec caps output at 8 MiB: fetching the full staged diff and
+// slicing afterwards still blows up on big commits before the slice runs.
+// Cap at the source (head -c / PowerShell substring) so only the capped
+// text ever crosses exec.
+async function gitDiffCachedCapped(root, on, limit) {
+  const isWinLocal = (on ?? null) === null && win()?.platform === "windows";
+  try {
+    if (isWinLocal) {
+      const r = await exec("powershell", ["-NoProfile", "-Command", `$d = git --no-optional-locks -c diff.autoRefreshIndex=false diff --cached --no-color | Out-String; if ($d.Length -gt ${limit}) { $d.Substring(0, ${limit}) } else { $d }`], { cwd: root, on });
+      return (r.stdout ?? "").trim();
+    }
+    const r = await exec("sh", ["-c", `git --no-optional-locks -c diff.autoRefreshIndex=false diff --cached --no-color | head -c ${limit}`], { cwd: root, on });
+    return (r.stdout ?? "").trim();
+  } catch {
+    const r = await exec("git", ["--no-optional-locks", "-c", "diff.autoRefreshIndex=false", "diff", "--cached", "--no-color"], { cwd: root, on }).catch(() => null);
+    return ((r?.stdout ?? "").trim()).slice(0, limit);
+  }
+}
+
 async function generateAiCommitMessage(stat, patch, root, on) {
+  stat = String(stat ?? "").slice(0, 4000);
+  patch = String(patch ?? "").slice(0, 6000);
   const logs = [];
   let apiReason = "";
   let hasApiConfig = false;
@@ -1729,13 +1750,13 @@ async function runGitSyncWithUpstream(kind, root, on) {
     level: "info",
     timeout: 2500,
   });
-  let r = await exec("git", [kind], { cwd: root, on });
+  let r = await exec("git", [kind], { cwd: root, on, timeout: 120000 });
   let out = (r.stdout ?? "").trim();
   let err = (r.stderr ?? "").trim();
   if (r.code !== 0 && kind === "push" && (err.includes("no upstream") || err.includes("set-upstream"))) {
     const br = await exec("git", ["symbolic-ref", "--short", "HEAD"], { cwd: root, on });
     if (br.code === 0 && br.stdout.trim()) {
-      r = await exec("git", ["push", "-u", "origin", br.stdout.trim()], { cwd: root, on });
+      r = await exec("git", ["push", "-u", "origin", br.stdout.trim()], { cwd: root, on, timeout: 120000 });
       out = (r.stdout ?? "").trim();
       err = (r.stderr ?? "").trim();
     }
@@ -1756,10 +1777,21 @@ async function runGitSyncWithUpstream(kind, root, on) {
   return { ok, detail };
 }
 
+const GIT_READ_FLAGS = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
+const GIT_READONLY_CMD = new Set(["diff", "ls-files", "rev-list", "rev-parse", "remote", "log", "symbolic-ref", "status"]);
+
 async function runAiSyncPipeline({ action, root, on, onProgress }) {
   const logs = [];
   const git = async (args) => {
-    const r = await exec("git", args, { cwd: root, on });
+    // Read-only subcommands must not take the optional index lock (index
+    // refresh) — that is what collides with a concurrent agent/terminal git.
+    const cmdArgs = GIT_READONLY_CMD.has(args[0]) ? [...GIT_READ_FLAGS, ...args] : args;
+    let r = await exec("git", cmdArgs, { cwd: root, on, timeout: 120000 });
+    // Git fails fast on a held .lock instead of waiting; a concurrent agent
+    // git op usually releases within milliseconds, so retry briefly.
+    for (let attempt = 0; attempt < 3 && r.code !== 0 && /Unable to create .*\.lock|File exists.*\.lock/i.test(r.stderr ?? ""); attempt++) {
+      r = await exec("git", cmdArgs, { cwd: root, on, timeout: 120000 });
+    }
     return { ok: r.code === 0, code: r.code, out: (r.stdout ?? "").trim(), err: (r.stderr ?? "").trim() };
   };
 
@@ -1811,8 +1843,8 @@ async function runAiSyncPipeline({ action, root, on, onProgress }) {
   } else {
     const summary = diff.out.split("\n").pop()?.trim() || "";
     onProgress?.({ status: "Generating AI commit message…", detail: summary });
-    const patch = await git(["diff", "--cached", "--no-color"]);
-    const gen = await generateAiCommitMessage(diff.out, patch.out.slice(0, 6000), root, on);
+    const patch = await gitDiffCachedCapped(root, on, 6000);
+    const gen = await generateAiCommitMessage(diff.out, patch, root, on);
     logs.push(...(gen.logs ?? []));
     if (!gen.ok) {
       notify({ title: "AI Commit 失败", body: gen.error, level: "error", timeout: 5500 });

@@ -34,6 +34,16 @@ async function listMany(paths, on) {
   return Promise.all(paths.map((path) => listDirectory(path, on)));
 }
 
+// Batch listing is all-or-nothing: one expanded folder deleted on disk (or a
+// stale reveal ancestor) would blank the whole tree on every refresh. Fall
+// back to per-folder listing on failure; null marks the folders that failed.
+async function listManyTolerant(paths, on) {
+  try {
+    return await listMany(paths, on);
+  } catch {}
+  return Promise.all(paths.map((p) => listMany([p], on).then(([items]) => items).catch(() => null)));
+}
+
 async function listDirectory(path, on) {
   if (!on && win()?.platform === "windows") {
     const r = await exec(
@@ -700,10 +710,18 @@ export default class IdeSidebar extends View {
           const base = this.root || cwd;
           const cfgNow = getIdeSettings();
           const folderList = ["", ...this.folders];
-          const listed = await listMany(folderList.map((folder) => (folder ? `${base}/${folder}` : base)), on);
+          const listed = await listManyTolerant(folderList.map((folder) => (folder ? `${base}/${folder}` : base)), on);
           const results = folderList.map((folder, i) => ({ folder, items: listed[i] }));
           if (this.context !== targetContext || myExpSeq !== this.explorerSeq || myLoadSeq !== this.loadSeq) return;
+          if (!results[0]?.items) throw new Error("Cannot list folder");
+          this.error = null;
           for (const { folder, items } of results) {
+            if (!items) {
+              // Stale expanded folder: drop it instead of failing every refresh.
+              this.folders.delete(folder);
+              this.entries.delete(folder);
+              continue;
+            }
             this.entries.set(
               folder,
               items
@@ -896,7 +914,10 @@ export default class IdeSidebar extends View {
             .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name)),
         );
       } catch (e) {
-        if (this.context === targetContext) this.error = String(e?.message ?? e);
+        if (this.context === targetContext) {
+          this.error = String(e?.message ?? e);
+          this.folders.delete(folder);
+        }
       } finally {
         this.pendingFolders.delete(folder);
         cx.notify();
@@ -1691,14 +1712,14 @@ export default class IdeSidebar extends View {
     cx.spawn(async (cx) => {
       try {
         if (this.staged.length === 0) {
-          const add = await exec("git", ["add", "-A"], { cwd: this.root, on: this.on });
+          const add = await exec("git", ["add", "-A"], { cwd: this.root, on: this.on, timeout: 120000 });
           if (add.code !== 0) {
             this.note = (add.stderr || add.stdout || "git add failed").trim();
             cx.notify();
             return;
           }
         }
-        const r = await exec("git", ["commit", "-m", msg], { cwd: this.root, on: this.on });
+        const r = await exec("git", ["commit", "-m", msg], { cwd: this.root, on: this.on, timeout: 120000 });
         if (r.code === 0) {
           this.message = "";
           this.commitInput.set_value("");
@@ -1727,7 +1748,7 @@ export default class IdeSidebar extends View {
     cx.spawn(async (cx) => {
       try {
         if (this.staged.length === 0) {
-          const add = await exec("git", ["add", "-A"], { cwd: this.root, on: this.on });
+          const add = await exec("git", ["add", "-A"], { cwd: this.root, on: this.on, timeout: 120000 });
           if (add.code !== 0) {
             this.note = (add.stderr || add.stdout || "git add failed").trim();
             this.aiNotice = null;
@@ -1744,7 +1765,7 @@ export default class IdeSidebar extends View {
           return;
         }
         const summaryLine = diffStat.split("\n").pop()?.trim() || "";
-        const patch = (await exec("git", [...READ, "diff", "--cached", "--no-color"], { cwd: this.root, on: this.on })).stdout.slice(0, 6000);
+        const patch = await gitDiffCachedCapped(this.root, this.on, 6000);
         const gen = await generateAiCommitMessage(diffStat, patch, this.root, this.on);
         if (!gen.ok) {
           this.aiNotice = null;
@@ -1766,7 +1787,7 @@ export default class IdeSidebar extends View {
         this.commitInput.set_value(msg.split("\n")[0]);
         this.aiNotice = summaryLine ? `${msg}\n${summaryLine}` : msg;
         cx.notify();
-        const r = await exec("git", ["commit", "-m", msg], { cwd: this.root, on: this.on });
+        const r = await exec("git", ["commit", "-m", msg], { cwd: this.root, on: this.on, timeout: 120000 });
         if (r.code === 0) {
           this.message = "";
           this.commitInput.set_value("");
