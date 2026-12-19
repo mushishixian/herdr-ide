@@ -1,4 +1,4 @@
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import {
   exec, readTextFile, theme, props, closeOverlay, notify, checking, settings, window as win,
@@ -956,7 +956,7 @@ export default class MergeEditor extends View {
                                 .on_click((_e, cx2) => {
                                   cx2.spawn(async (cx3) => this.openFile(f.path, cx3));
                                 })
-                                .child(renderFileIcon(div, svg, name, false, false, iconTheme, t))
+                                .child(renderFileIcon(div, svg, name, false, false, iconTheme, t, image))
                                 .child(div().flex_1().min_w(0).truncate().text_size(12).child(f.path))
                                 .child(div().flex_none().px(4).py(1).rounded(3).bg(t.blocked + "26").text_size(10).text_color(t.blocked).child(f.code));
                             }),

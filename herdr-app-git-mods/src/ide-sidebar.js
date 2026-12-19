@@ -1,4 +1,4 @@
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, ScrollHandle } from "gpui-base";
 import {
   spaces, panes, terminals, focused, exec, readTextFile, writeTextFile, watchFolder,
@@ -129,6 +129,7 @@ export default class IdeSidebar extends View {
     this.commits = [];
     this.stashes = [];
     this.showCommits = false;
+    this.scmLimit = { conflict: 200, staged: 200, unstaged: 200 };
     this.showStashes = false;
     this.busy = false;
     this.error = null;
@@ -686,6 +687,7 @@ export default class IdeSidebar extends View {
       this.cwd = cwd;
       this.on = on;
       this.root = null;
+      this.scmLimit = { conflict: 200, staged: 200, unstaged: 200 };
       this.entries = new Map();
       this.folders = new Set();
       this.pendingFolders = new Set();
@@ -2061,11 +2063,11 @@ export default class IdeSidebar extends View {
   renderExplorer(t, cx) {
     const cfg = getIdeSettings();
     const base = this.root || this.cwd;
-    const rows = [];
+    const descs = [];
     let activeRowIdx = -1;
     this.visiblePaths = [];
     const walk = (prefix, depth) => {
-      if (rows.length >= 800 || depth > 25) return;
+      if (descs.length >= 800 || depth > 25) return;
       for (const entry of this.entries.get(prefix) ?? []) {
         const path = prefix ? `${prefix}/${entry.name}` : entry.name;
         const open = this.folders.has(path);
@@ -2074,14 +2076,21 @@ export default class IdeSidebar extends View {
         this.visiblePaths.push(path);
         const mark = cfg.gitDecorations ? this.marks[`${base}/${path}`] : null;
         if (this.pendingRevealPath && this.pendingRevealPath === path) {
-          activeRowIdx = rows.length;
+          activeRowIdx = descs.length;
         }
-        const dropHere = Boolean(this.filesDrag) && entry.dir && this.dropOver === path;
-        // Dragging a row that is part of a multi-selection drags the whole selection.
-        const dragAbs = isSel && this.sel.size > 1 ? [...this.sel].map((p) => this.absOf(p)) : [this.absOf(path)];
-        rows.push(
-          h_flex()
+        descs.push({ entry, path, depth, open, isActive, isSel, mark });
+        if (entry.dir && open) walk(path, depth + 1);
+      }
+    };
+    walk("", 0);
+    const buildRow = (d) => {
+      const { entry, path, depth, open, isActive, isSel, mark } = d;
+      const dropHere = Boolean(this.filesDrag) && entry.dir && this.dropOver === path;
+      // Dragging a row that is part of a multi-selection drags the whole selection.
+      const dragAbs = isSel && this.sel.size > 1 ? [...this.sel].map((p) => this.absOf(p)) : [this.absOf(path)];
+      return h_flex()
             .id(`ide-f-${path}`)
+            .w_full()
             .h(21)
             .flex_none()
             .pl(6 + depth * 8)
@@ -2136,17 +2145,13 @@ export default class IdeSidebar extends View {
               this.openExplorerMenu(entry, path);
             })
             .when(entry.dir, (el) => el.on_drop((e, cx) => { cx.stop_propagation(); this.dropFiles(e?.paths, path, cx); }))
-            .child(renderFileIcon(div, svg, entry.name, entry.dir, open, cfg.iconTheme, t))
+            .child(renderFileIcon(div, svg, entry.name, entry.dir, open, cfg.iconTheme, t, image))
             .child(div().flex_1().min_w(0).truncate().text_size(12).child(entry.name))
             .when(entry.dir && this.pendingFolders.has(path), (el) => el.child(div().text_size(10.5).text_color(t.dim).child("…")))
             .when(Boolean(mark), (el) =>
               el.child(div().text_size(10.5).text_color(mark === "A" ? t.ansi2 : mark === "D" || mark === "U" ? t.ansi1 : t.blocked).child(mark)),
-            ),
-        );
-        if (entry.dir && open) walk(path, depth + 1);
-      }
+            );
     };
-    walk("", 0);
     if (this.pendingRevealPath) {
       if (activeRowIdx >= 0) {
         this.treeScroll.scroll_to_item(activeRowIdx);
@@ -2213,8 +2218,10 @@ export default class IdeSidebar extends View {
                 this.selAnchor = null;
                 this.openExplorerBgMenu();
               })
-              .children(rows)
-              .when(rows.length === 0, (el) => el.child(div().p(10).text_size(12).text_color(t.dim).child(this.error || (this.loadingExplorer ? "Loading files…" : "No files")))),
+              // Not a virtual list: rows need their own handlers (drag, drop, modifier clicks,
+              // right-click), which a virtual list's item renderer refuses. Capped in walk().
+              .children(descs.map(buildRow))
+              .when(descs.length === 0, (el) => el.child(div().p(10).text_size(12).text_color(t.dim).child(this.error || (this.loadingExplorer ? "Loading files…" : "No files")))),
           )
           .child(Scrollbar.vertical("ide-exp-tree").absolute().inset_0())
           .when(Boolean(this.filesDrag) && Boolean(this.dragPos), (el) => {
@@ -2233,7 +2240,7 @@ export default class IdeSidebar extends View {
                 .w(Math.max(120, Math.min(p.w - 8, 260))).h(24)
                 .flex().flex_row().items_center().gap(6).px(8)
                 .rounded(6).bg(String(t.raised || t.background).slice(0, 7)).border_1().border_color(t.accent).shadow_lg()
-                .child(renderFileIcon(div, svg, name, isDir, open, cfg.iconTheme, t))
+                .child(renderFileIcon(div, svg, name, isDir, open, cfg.iconTheme, t, image))
                 .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(name))
                 .when(count > 1, (c) => c.child(div().px(5).rounded(8).bg(t.accent).text_color("#ffffff").text_size(10.5).font_semibold().child(`+${count - 1}`)))
             );
@@ -2282,7 +2289,7 @@ export default class IdeSidebar extends View {
           }
         })
         .child(div().w(15).h(15).flex_none().flex().items_center().justify_center().rounded(3).bg(statusColor + "28").text_size(10).font_bold().text_color(statusColor).child(f.status))
-        .child(renderFileIcon(div, svg, fileName, false, false, cfg.iconTheme, t))
+        .child(renderFileIcon(div, svg, fileName, false, false, cfg.iconTheme, t, image))
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(statusColor).child(labelOverride ?? fileName))
         .when(conflict, (el) => el.child(actBtn("res", "Resolve", "Open 3-way merge editor", () => openOverlay({ mod: "merge-editor", kind: "popup", at: "top", offset: 24, width: 0.76, height: 0.90, props: { file: f.path } }))))
         .when(staged, (el) =>
@@ -2298,10 +2305,27 @@ export default class IdeSidebar extends View {
         );
     };
 
+    const capList = (list, kind) => {
+      const limit = this.scmLimit[kind] ?? 200;
+      const shown = list.slice(0, limit);
+      const hidden = list.length - shown.length;
+      return {
+        shown,
+        more: hidden > 0
+          ? h_flex().id(`scm-more-${kind}`).h(22).px(8).items_center().rounded(4).cursor_pointer().text_size(11.5).text_color(t.accent).hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.scmLimit[kind] += 500; cx.notify(); }).child(`Show ${Math.min(500, hidden)} more… (${hidden} hidden)`)
+          : null,
+      };
+    };
+
     const renderGroup = (list, kind) => {
-      if (!cfg.scmTreeView) return list.map((f, i) => fileRow(f, kind, i));
+      const { shown, more } = capList(list, kind);
+      if (!cfg.scmTreeView) {
+        const rows = shown.map((f, i) => fileRow(f, kind, i));
+        if (more) rows.push(more);
+        return rows;
+      }
       const groups = new Map();
-      for (const f of list) {
+      for (const f of shown) {
         const idx = f.path.lastIndexOf("/");
         const dir = idx >= 0 ? f.path.slice(0, idx) : ".";
         const name = idx >= 0 ? f.path.slice(idx + 1) : f.path;
@@ -2323,6 +2347,7 @@ export default class IdeSidebar extends View {
         );
         items.forEach((it, idx) => out.push(fileRow(it, kind, `${dir}-${idx}`, it.name)));
       }
+      if (more) out.push(more);
       return out;
     };
     const curSyncBadge = this.currentSyncBadge();
@@ -2445,7 +2470,7 @@ export default class IdeSidebar extends View {
                           cx.notify();
                         })),
                     )
-                    .children(this.conflicts.map((f, i) => fileRow(f, "conflict", i))),
+                    .children((() => { const { shown, more } = capList(this.conflicts, "conflict"); const rows = shown.map((f, i) => fileRow(f, "conflict", i)); if (more) rows.push(more); return rows; })()),
                 )
                 .child(
                   h_flex().px(4).pt(2).pb(1).items_center()
@@ -2674,7 +2699,7 @@ export default class IdeSidebar extends View {
             if (next && this.activeFile) this.revealFileInExplorer(this.activeFile, cx, { scroll: true, force: true });
             else cx.notify();
           }))
-          .child(row("set-icons", "File Icon Theme", { material: "Material", emoji: "Emoji", minimal: "Minimal" }[cfg.iconTheme] ?? cfg.iconTheme, (_e, cx) => { updateIdeSettings({ iconTheme: cycle(cfg.iconTheme, ["material", "emoji", "minimal"]) }); cx.notify(); }))
+          .child(row("set-icons", "File Icon Theme", { material: "Material", badges: "Badges", emoji: "Emoji", minimal: "Minimal" }[cfg.iconTheme] ?? cfg.iconTheme, (_e, cx) => { updateIdeSettings({ iconTheme: cycle(cfg.iconTheme, ["material", "badges", "emoji", "minimal"]) }); cx.notify(); }))
           .child(row("set-hidden", "Show Hidden Files (.)", cfg.showHidden ? "On" : "Off", (_e, cx) => { updateIdeSettings({ showHidden: !cfg.showHidden }); this.refresh(cx); }))
           .child(row("set-gitdec", "Git Decorations", cfg.gitDecorations ? "On" : "Off", (_e, cx) => { updateIdeSettings({ gitDecorations: !cfg.gitDecorations }); cx.notify(); }))
           .child(row("set-delconf", "Confirm Delete", cfg.confirmDelete ? "On" : "Off", (_e, cx) => { updateIdeSettings({ confirmDelete: !cfg.confirmDelete }); cx.notify(); }))

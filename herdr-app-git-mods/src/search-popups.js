@@ -1,4 +1,4 @@
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Editor, EditorState } from "gpui-base";
 import {
   spaces, panes, focused, exec, readTextFile, writeTextFile,
@@ -722,7 +722,7 @@ export default class SearchPopup extends View {
                       }
                       const name = r.path.split("/").pop();
                       return placed
-                        .child(renderFileIcon(div, svg, name, false, false, iconTheme, t))
+                        .child(renderFileIcon(div, svg, name, false, false, iconTheme, t, image))
                         .child(div().flex_1().truncate().text_color(t.foreground).child(r.path));
                     }).filter(Boolean),
                   )

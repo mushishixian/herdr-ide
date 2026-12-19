@@ -3,7 +3,7 @@
 // mod.open on ctrl-tab — top-centre, like every editor's switcher. Ctrl-tab
 // again cycles the selection via <mod>.<command>; releasing all modifiers
 // immediately jumps to the selected file (Enter or click also works).
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, panes, props, theme, closeOverlay, checking, shared, setShared, nextCommand } from "herdr";
 
@@ -104,7 +104,7 @@ export default class IdeRecent extends View {
         .when(isSel, (el) => el.bg(t.selected))
         .when(!isSel, (el) => el.hover((s) => s.bg(t.hover)))
         .on_click((_e, cx) => this.open(i, cx))
-        .child(renderFileIcon(div, svg, name, false, false, iconTheme, t))
+        .child(renderFileIcon(div, svg, name, false, false, iconTheme, t, image))
         .child(div().flex_none().max_w(220).truncate().text_size(12.5).text_color(t.foreground).when(isSel, (d) => d.font_semibold()).child(name))
         .when(Boolean(dir), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(dir)))
         .when(!dir, (el) => el.child(div().flex_1()))

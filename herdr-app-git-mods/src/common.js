@@ -11,7 +11,7 @@ const DEFAULT_IDE_SETTINGS = {
   editorEngine: "fresh",          // "fresh" | "builtin" | "nvim" | "zed" | "vscode"
   floatingEditor: false,
   editorPlacement: "center-left", // "center-left" | "center-top" | "right"
-  iconTheme: "material",          // "material" | "emoji" | "minimal"
+  iconTheme: "material",          // "material" (SVG icon theme, default) | "badges" | "emoji" | "minimal"
   sidebarWidth: 300,
   spacesWidth: 210,
   bottomTermHeight: 160,
@@ -62,7 +62,53 @@ function classifyFileIcon(name, isDir, isOpen) {
   return { badge: "•", emoji: "📄", color: "#94a3b8" };
 }
 
-function renderFileIcon(divFn, svgFn, name, isDir, isOpen, iconTheme, t) {
+// Material file-icon theme: <appHome>/file-icons/material/manifest.json (deployed by deploy.ps1).
+// null = not loaded yet, false = failed (renderFileIcon falls back to badges).
+let FILE_ICON_MAP = null;
+let FILE_ICON_SET = null;
+let fileIconLoad = null;
+function ensureFileIconMap(cx) {
+  if (FILE_ICON_MAP !== null) return;
+  if (fileIconLoad) return;
+  const sep = win()?.platform === "windows" ? "\\" : "/";
+  fileIconLoad = readTextFile(`${appHome()}${sep}file-icons${sep}material${sep}manifest.json`)
+    .then((raw) => {
+      if (!raw) throw new Error("no manifest");
+      const m = JSON.parse(raw);
+      FILE_ICON_SET = new Set(Array.isArray(m.icons) ? m.icons : []);
+      FILE_ICON_MAP = m;
+    })
+    .catch(() => { FILE_ICON_MAP = false; })
+    .finally(() => { if (cx && typeof cx.notify === "function") cx.notify(); });
+}
+function materialIconFor(name, isDir, isOpen) {
+  const m = FILE_ICON_MAP;
+  if (!m) return null;
+  const low = String(name || "").toLowerCase();
+  if (isDir) {
+    if (isOpen) {
+      if (m.foldersOpen && m.foldersOpen[low]) return m.foldersOpen[low];
+      if (m.folders && m.folders[low] && FILE_ICON_SET.has(m.folders[low] + "-open")) return m.folders[low] + "-open";
+      return m.folderOpen;
+    }
+    return (m.folders && m.folders[low]) || m.folder;
+  }
+  if (m.names && m.names[low]) return m.names[low];
+  const parts = low.split(".");
+  // a.b.c.d -> try "b.c.d", "c.d", "d" (longest first); skip the bare name itself
+  for (let i = 1; i < parts.length; i++) {
+    const key = parts.slice(i).join(".");
+    if (m.ext && m.ext[key]) return m.ext[key];
+  }
+  return m.file;
+}
+
+function renderFileIcon(divFn, svgFn, name, isDir, isOpen, iconTheme, t, imageFn) {
+  if (iconTheme === "material" && imageFn) {
+    ensureFileIconMap();
+    const icon = FILE_ICON_MAP ? materialIconFor(name, isDir, isOpen) : null;
+    if (icon) return imageFn(`file-icons/material/icons/${icon}.svg`).size(isDir ? 15 : 14).flex_none();
+  }
   if (iconTheme === "minimal") {
     return svgFn(`mods/files/${isDir ? "folder" : "file"}.svg`).size(13).text_color(t.muted);
   }

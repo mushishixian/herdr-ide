@@ -217,6 +217,17 @@ Deploy-Mod "ide-space-menu" @{ place = "none" } $smCode
 $rpCode = [System.IO.File]::ReadAllText((Join-Path $repoRoot "mods\recent-projects\main.js"), $utf8NoBom)
 Deploy-Mod "recent-projects" @{ place = "none"; title = "Recent Projects" } $rpCode
 
+# 11d. File icons (material SVG theme) -> %USERPROFILE%\.config\herdr-app\file-icons\material
+$fileIconsSrc = Join-Path $repoRoot "assets\file-icons\material"
+$fileIconsDst = "$env:USERPROFILE\.config\herdr-app\file-icons\material"
+if (Test-Path $fileIconsSrc) {
+  New-Item -ItemType Directory -Force -Path $fileIconsDst | Out-Null
+  robocopy "$fileIconsSrc" "$fileIconsDst" /MIR /NJH /NJS /NFL /NDL /NP | Out-Null
+  if ($LASTEXITCODE -ge 8) { throw "file-icons copy failed" }
+  $global:LASTEXITCODE = 0
+  Write-Host "File icons: $fileIconsDst"
+}
+
 # 12. Layout root keys ("terminal_menu", "link_handlers") (text edit, idempotent; no JSON rewrite)
 function Set-LayoutRootKey($path, $key, $jsonLiteral) {
   if (-not (Test-Path $path)) { return }

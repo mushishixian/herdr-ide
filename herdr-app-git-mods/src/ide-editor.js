@@ -1275,16 +1275,20 @@ export default class IdeEditor extends View {
           const sel = code && rs && row.path === rs.path && row.idx >= rs.from && row.idx <= rs.to;
           const commented = code && (active.reviewComments ?? []).some((c) => c.path === row.path && row.idx >= c.from && row.idx <= c.to);
           return div()
-            .id(`ed-dr-${i}`)
             .relative()
             .w_full()
             .h(20)
-            .when(code, (el2) =>
-              el2.cursor_pointer().on_click((e, cx2) => this.selectReviewRow(active, row, Boolean(e?.modifiers?.shift), cx2)),
-            )
+            .when(code, (el2) => el2.cursor_pointer())
             .child(renderDiffLine(div, h_flex, row, t, { h: 20, numW: 36, prefixW: 16, gap: 8 }))
             .when(Boolean(sel), (el2) => el2.child(div().absolute().inset_0().bg(t.accent + "30")))
             .when(commented, (el2) => el2.child(div().absolute().left(0).top(0).h(20).w(3).bg(t.accent)));
+        };
+        // Rows of a virtual list can't carry handlers: one on_item_click per list,
+        // with Shift read from the container's mouse-down (it fires before the click).
+        const onDiffItemClick = (key, cx2) => {
+          const row = rows[Number(key)];
+          if (!row || !(row.kind === "+" || row.kind === "-" || row.kind === " ")) return;
+          this.selectReviewRow(active, row, Boolean(this.diffShiftDown), cx2);
         };
         // Composer: shown while a range of code rows is selected.
         const rs = active.reviewSel;
@@ -1348,6 +1352,7 @@ export default class IdeEditor extends View {
             .flex_1()
             .min_h(0)
             .relative()
+            .on_mouse_down("left", (e) => { this.diffShiftDown = Boolean(e?.modifiers?.shift); })
             .font_family(settings().font_family ?? "JetBrains Mono")
             .text_size(12)
             .on_size_change((sz, cx2) => {
@@ -1360,7 +1365,7 @@ export default class IdeEditor extends View {
               this.wrapLines
                 ? v_virtual_list("ed-diff-list", rows.length, 20, (i) => String(i), (range) =>
                     rows.slice(range.start, range.end).map((row, i) => wrapRow(row, range.start + i)),
-                  ).size_full()
+                  ).on_item_click(onDiffItemClick).size_full()
                 : div()
                     .id("ed-diff-x")
                     .size_full()
@@ -1373,7 +1378,7 @@ export default class IdeEditor extends View {
                         .child(
                           v_virtual_list("ed-diff-list", rows.length, 20, (i) => String(i), (range) =>
                             rows.slice(range.start, range.end).map((row, i) => wrapRow(row, range.start + i)),
-                          ).size_full(),
+                          ).on_item_click(onDiffItemClick).size_full(),
                         ),
                     ),
             )
