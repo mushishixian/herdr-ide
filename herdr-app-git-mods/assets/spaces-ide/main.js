@@ -393,6 +393,95 @@ if opencode_conn:
 print(json.dumps(res))
 `;
 
+// Folder drops: dropping a folder (or a file, which opens its parent) opens it as a space.
+const DROP_MAX = 5;
+const UNC_WSL_RE = /^[\\/]{2}wsl(?:\.localhost|\$)[\\/][^\\/]+(.*)$/i;
+const DRIVE_RE = /^([A-Za-z]):(?:[\\/](.*))?$/;
+const FILE_LEAF_RE = /\.[A-Za-z0-9]{1,6}$/;
+const NODE_STAT_JS =
+  "const fs=require('fs');console.log(JSON.stringify(process.argv.slice(1).map(p=>{try{return fs.statSync(p).isDirectory()}catch{return null}})))";
+
+// Path as the machine sees it (Windows path or WSL UNC -> /mnt/x/... or /...). null = cannot open there.
+function toMachinePath(p, machine) {
+  if (!machine) return p;
+  if (!/wsl/i.test(machine)) return null;
+  const unc = UNC_WSL_RE.exec(p);
+  if (unc) return unc[1].replace(/\\/g, "/").replace(/\/+$/, "") || "/";
+  if (p.startsWith("/")) return p;
+  const drive = DRIVE_RE.exec(p);
+  if (drive) {
+    const rest = (drive[2] ?? "").replace(/\\/g, "/").replace(/\/+$/, "");
+    return `/mnt/${drive[1].toLowerCase()}${rest ? `/${rest}` : ""}`;
+  }
+  return null;
+}
+
+// External drops: UNC WSL paths belong to the "wsl" machine, drive paths to this PC (null).
+const machineOfWinPath = (p) => (/^[\\/]{2}wsl(?:\.localhost|\$)[\\/]/i.test(p) ? "wsl" : null);
+
+// Parent folder of a path (either separator); keeps drive roots intact.
+function parentOfPath(p) {
+  const s = String(p);
+  const up = s.replace(/[\\/]+[^\\/]*$/, "");
+  if (/^[A-Za-z]:$/.test(up)) return `${up}\\`;
+  return up || (s.startsWith("/") ? "/" : s);
+}
+
+// Case-insensitive on this PC (Windows paths), exact on other machines.
+const folderKey = (p, machine) => (machine ? normPath(p) : normPath(p).toLowerCase());
+
+// Stat the dropped paths locally: true = folder, false = file, null = unknown.
+async function statDirs(paths) {
+  try {
+    const r = await exec("node", ["-e", NODE_STAT_JS, ...paths], { timeout: 5000 });
+    const arr = JSON.parse(r.stdout);
+    if (Array.isArray(arr) && arr.length === paths.length) return arr;
+  } catch {}
+  return paths.map(() => null);
+}
+
+// Folder to open for one dropped path (isDir from statDirs, or null to guess from the name).
+function folderForDrop(p, isDir) {
+  const leaf = String(p).replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
+  const isFolder = isDir ?? !FILE_LEAF_RE.test(leaf);
+  return isFolder ? p : parentOfPath(p);
+}
+
+// Switch to the existing space for this folder on this machine, or create one.
+function openFolderSpace(folder, machine) {
+  const want = folderKey(folder, machine);
+  const ps = panes();
+  const hit = spaces().find(
+    (s) =>
+      (s.machine ?? null) === machine && (folderKey(place(s, ps), machine) === want || folderKey(s.folder, machine) === want),
+  );
+  if (hit) run("space.select", { id: hit.id });
+  else run("space.new", { folder, ...(machine ? { machine } : {}) });
+}
+
+// targets: [{ folder, machine }] where machine is null for this PC. Dedupes, caps at DROP_MAX.
+function openFolderTargets(targets) {
+  const warned = new Set();
+  const seen = new Set();
+  const opens = [];
+  for (const tg of targets) {
+    const machine = tg.machine ?? null;
+    const folder = toMachinePath(tg.folder, machine);
+    if (folder == null) {
+      if (!warned.has(machine)) {
+        warned.add(machine);
+        notify({ title: "Can't open here", body: `${machine} can't open folders from this PC`, level: "warning", timeout: 4000 });
+      }
+      continue;
+    }
+    const key = JSON.stringify([machine, folderKey(folder, machine)]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    opens.push({ folder, machine });
+  }
+  for (const o of opens.slice(0, DROP_MAX)) openFolderSpace(o.folder, o.machine);
+}
+
 export default class Spaces extends View {
   init(_props, cx) {
     this.git = {};
@@ -420,6 +509,10 @@ export default class Spaces extends View {
     this.pressed = null;
     this.pressedKey = null;
     this.over = null;
+    this.filesDragOver = false; // a Files-pane drag hovers this sidebar
+    this.lastFilesDragSeq = -1;
+    this.lastDropKey = "";
+    this.lastDropAt = 0;
     this.scroll = ScrollHandle.new();
     this.activeAt = -1;
     this.machines = [];
@@ -1329,6 +1422,41 @@ export default class Spaces extends View {
     return groups;
   }
 
+  // Drop handling for folders from Explorer or the Files pane.
+  openDroppedPaths(paths, machine, cx) {
+    const list = (Array.isArray(paths) ? paths : []).map(String).filter(Boolean);
+    if (!list.length) return;
+    const key = list.join("\n");
+    const at = Date.now();
+    if (key === this.lastDropKey && at - this.lastDropAt < 400) return;
+    this.lastDropKey = key;
+    this.lastDropAt = at;
+    cx.spawn(async () => {
+      const stats = await statDirs(list);
+      openFolderTargets(
+        list.map((p, i) => ({
+          folder: folderForDrop(p, stats[i]),
+          machine: machine !== undefined ? machine : machineOfWinPath(p),
+        })),
+      );
+    });
+  }
+
+  onFilesDragRelease(e, cx) {
+    const d = shared("ide.files.drag");
+    if (this.filesDragOver) {
+      this.filesDragOver = false;
+      cx.notify();
+    }
+    if (!d?.items?.length || d.seq === this.lastFilesDragSeq) return;
+    const lp = e?.local_position;
+    const b = e?.bounds;
+    if (!lp || !b || lp.x < 0 || lp.y < 0 || lp.x > b.width || lp.y > b.height) return;
+    this.lastFilesDragSeq = d.seq;
+    const on = d.on ?? null;
+    openFolderTargets(d.items.map((it) => ({ folder: it.dir ? it.abs : parentOfPath(it.abs), machine: on })));
+  }
+
   renderFolderGroup(grp, t, sp) {
     const colors = shared("space.colors") ?? {};
     const firstSpace = grp.spaces[0];
@@ -1345,6 +1473,10 @@ export default class Spaces extends View {
     const header = h_flex()
       .relative()
       .id(`space-grp-${grp.key}`)
+      .on_drop((e, cx) => {
+        cx.stop_propagation();
+        this.openDroppedPaths(e?.paths, grp.machine ?? null, cx);
+      })
       .h(27)
       .px(6)
       .gap(6)
@@ -1543,6 +1675,10 @@ export default class Spaces extends View {
         const head = railCell(
           h_flex()
             .id(`machine-${m ?? "local"}`)
+            .on_drop((e, cx) => {
+              cx.stop_propagation();
+              this.openDroppedPaths(e?.paths, m ?? null, cx);
+            })
             .mt(4)
             .w(RAIL_CELL)
             .h(22)
@@ -1615,6 +1751,10 @@ export default class Spaces extends View {
 
       const head = h_flex()
         .id(`machine-${m ?? "local"}`)
+        .on_drop((e, cx) => {
+          cx.stop_propagation();
+          this.openDroppedPaths(e?.paths, m ?? null, cx);
+        })
         .h(22)
         .flex_none()
         .px(6)
@@ -1705,6 +1845,10 @@ export default class Spaces extends View {
 
       const empty = h_flex()
         .id(`machine-new-${m ?? "local"}`)
+        .on_drop((e, cx) => {
+          cx.stop_propagation();
+          this.openDroppedPaths(e?.paths, m ?? null, cx);
+        })
         .h(28)
         .flex_none()
         .px(8)
@@ -1814,6 +1958,16 @@ export default class Spaces extends View {
       .size_full()
       .min_h(0)
       .bg(t.chrome)
+      .on_drop((e, cx) => this.openDroppedPaths(e?.paths, undefined, cx))
+      .on_window_mouse_up("left", (e, cx) => this.onFilesDragRelease(e, cx))
+      .on_mouse_move((_e, cx) => {
+        const over = Boolean(shared("ide.files.drag"));
+        if (over !== this.filesDragOver) {
+          this.filesDragOver = over;
+          cx.notify();
+        }
+      })
+      .when(this.filesDragOver, (el) => el.border_1().border_color(t.accent))
       .text_size(12.5)
       .child(
         h_flex()

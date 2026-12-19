@@ -887,7 +887,7 @@ function replacePaneAndSplit({ victim, survivor, dir, splitOpts, tabPanes, activ
 
 function showEditorPopup(payload) {
   if (getIdeSettings().floatingEditor) hideFloatingEditor();
-  if (payload.kind === "image") {
+  if (payload.kind === "image" || payload.kind === "pdf" || payload.kind === "markdown") {
     // A popup is dismissed by the host on blur. Keep the preview independent
     // of editor requests (including automatic restores on a focus change).
     const popup = shared("ide.diff.overlay");
@@ -898,7 +898,7 @@ function showEditorPopup(payload) {
     setShared("ide.image.open", payload);
     if (!shared("ide.image.overlay")) {
       const id = openOverlay({ mod: "ide-editor", kind: "window", key: "ide-image-preview",
-        width: 0.90, height: 0.88, props: payload });
+        width: 0.72, height: 0.80, props: payload });
       setShared("ide.image.overlay", id);
     }
     return;
@@ -987,11 +987,29 @@ async function openFloatingFresh(job, cx) {
   }
 }
 
+const PREVIEW_PDF_RE = /\.pdf$/i;
+function previewKindOf(file) {
+  if (PREVIEW_PDF_RE.test(String(file || ""))) return "pdf";
+  if (isImageFile(file)) return "image";
+  return "markdown";
+}
+// Opens a file in the shared preview window (image | pdf | markdown). Markdown
+// files still open in the normal editor by default; this is the explicit opt-in.
+function openPreviewWindow({ file, root, on }) {
+  const kind = previewKindOf(file);
+  const seq = (shared("ide.image.open")?.seq ?? 0) + 1;
+  return showEditorPopup({
+    kind,
+    title: String(file).split(/[\\/]/).pop() || "Preview",
+    file, root, on: on ?? null, seq,
+  });
+}
+
 function openInCenterEditor({ file, root, on, line, direct }, cx) {
-  if (isImageFile(file)) {
+  if (isImageFile(file) || PREVIEW_PDF_RE.test(String(file || ""))) {
     const seq = (shared("ide.image.open")?.seq ?? 0) + 1;
     const payload = {
-      kind: "image",
+      kind: PREVIEW_PDF_RE.test(String(file || "")) ? "pdf" : "image",
       title: String(file).split(/[\\/]/).pop() || "Image",
       file,
       root,
@@ -2497,26 +2515,11 @@ async function syncAgentSessions(cx) {
   }
 }
 
-async function sendSelectionToAgent(cx) {
+// Paste `text` into the agent pane of the active tab (not submitted).
+// Returns true when pasted into an agent pane, false when only copied to
+// the clipboard (no target pane). Notifies the user in both cases.
+async function pasteTextToAgent(text, label, cx) {
   const space = spaces().find((s) => s.active);
-  const on = space?.machine ?? null;
-  let req = null;
-  try {
-    const r = await exec(
-      "sh",
-      ["-c", 'p="${XDG_STATE_HOME:-$HOME/.local/state}/fresh-ide/send-to-agent-request.json"; [ -f "$p" ] && cat "$p"'],
-      { on, timeout: 5000 },
-    );
-    const raw = r.code === 0 ? r.stdout : null;
-    const q = raw ? JSON.parse(raw) : null;
-    const age = Date.now() - (q?.ts ?? 0);
-    if (q?.text && age >= -10000 && age < 60000) req = q;
-  } catch {}
-  if (!req) {
-    notify({ title: "Send to Agent", body: "No editor selection found.", level: "info", timeout: 2500 });
-    return;
-  }
-
   const trackedEdId = space ? shared("ide.editor.paneByTab")?.[space.active_tab] : null;
   const terms = terminals();
   const termsByAddr = new Map(terms.map((t) => [t.address, t]));
@@ -2545,16 +2548,39 @@ async function sendSelectionToAgent(cx) {
   }
   if (!target) target = findNonEditorTerminal(tabPanes, trackedEdId, termsByAddr) ?? nonEd[0] ?? null;
 
-  cx?.write_to_clipboard?.(req.text);
+  cx?.write_to_clipboard?.(text);
   if (!target) {
     notify({ title: "Send to Agent", body: "Copied to clipboard (no Agent pane found in this tab).", level: "warning", timeout: 3000 });
-    return;
+    return false;
   }
 
   run("pane.focus", { pane: target.pane });
   if (cx?.sleep) await cx.sleep(80);
   run("terminal.paste");
-  notify({ title: "Sent to Agent", body: req.label || "Selection pasted", level: "info", timeout: 2000 });
+  notify({ title: "Sent to Agent", body: label || "Pasted", level: "info", timeout: 2000 });
+  return true;
+}
+
+async function sendSelectionToAgent(cx) {
+  const space = spaces().find((s) => s.active);
+  const on = space?.machine ?? null;
+  let req = null;
+  try {
+    const r = await exec(
+      "sh",
+      ["-c", 'p="${XDG_STATE_HOME:-$HOME/.local/state}/fresh-ide/send-to-agent-request.json"; [ -f "$p" ] && cat "$p"'],
+      { on, timeout: 5000 },
+    );
+    const raw = r.code === 0 ? r.stdout : null;
+    const q = raw ? JSON.parse(raw) : null;
+    const age = Date.now() - (q?.ts ?? 0);
+    if (q?.text && age >= -10000 && age < 60000) req = q;
+  } catch {}
+  if (!req) {
+    notify({ title: "Send to Agent", body: "No editor selection found.", level: "info", timeout: 2500 });
+    return;
+  }
+  await pasteTextToAgent(req.text, req.label || "Selection pasted", cx);
 }
 
 // Copy the terminal selection with wrapped lines rejoined. Native

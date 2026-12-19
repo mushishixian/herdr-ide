@@ -63,6 +63,17 @@ async function listDirectory(path, on) {
   return out;
 }
 
+// "a/b/c" -> "a/b"; "c" -> "" (project root).
+function parentOf(rel) {
+  const i = rel.lastIndexOf("/");
+  return i < 0 ? "" : rel.slice(0, i);
+}
+
+// Quote a path for a single-quoted PowerShell literal.
+function winLit(s) {
+  return String(s).replace(/'/g, "''");
+}
+
 export default class IdeSidebar extends View {
   init(p, cx) {
     this.view = p?.view || "scm"; // "explorer" | "scm" | "settings"
@@ -77,6 +88,13 @@ export default class IdeSidebar extends View {
     this.confirmGit = null; // { prompt, args, title }
     this.renameFrom = null;
     this.clipboard = null; // { mode: "copy" | "cut", path }
+    this.pressDrag = null; // { path, isDir, x, y }: left press on a row, before a move drag starts
+    this.filesDrag = null; // { paths }: rows being dragged inside the tree
+    this.dropOver = null; // rel dir the dragged rows would move into ("" = root), null = none
+    this.dragPos = null; // { x, y, w } pointer inside the Files tree while dragging, null when outside
+    this.dropOverSeen = null; // last dropOver value seen by onFilesWindowMove
+    this.dropOverSince = 0; // Date.now() when dropOver last changed
+    this.dragEndedAt = 0; // last real drag release (suppresses the click/drop that follows)
     this.lastMenuSeq = shared("ide.menu.action")?.seq ?? 0;
     this.lastDirtySeq = shared("ide.git.dirtySeq") ?? 0;
     this.lastJumpSeq = shared("ide.terminalEditor.jump")?.seq ?? 0;
@@ -1196,6 +1214,42 @@ export default class IdeSidebar extends View {
     notify({ title: "Copied", body: text, level: "info" });
   }
 
+  async copyFilesToOsClipboard(rels) {
+    try {
+      const absList = rels.map((rel) => this.absOf(rel));
+      let winPaths;
+      if (!this.on) {
+        winPaths = absList;
+      } else {
+        // WSL/machine workspace: wslpath accepts ONE path per call, so run one call per path
+        winPaths = [];
+        for (const abs of absList) {
+          const r = await exec("wslpath", ["-w", abs], { on: this.on, timeout: 8000 }).catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
+          const winPath = String(r.stdout ?? "").trim();
+          if (r.code !== 0 || !winPath) {
+            notify({ title: "Copy Failed", body: `Can't map these paths to Windows on "${this.on}"`, level: "error", timeout: 5000 });
+            return;
+          }
+          winPaths.push(winPath);
+        }
+      }
+      const b64 = toBase64Utf8(JSON.stringify(winPaths));
+      const ps = `$p = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}')) | ConvertFrom-Json; Set-Clipboard -LiteralPath $p`;
+      const r = await exec("powershell", ["-NoProfile", "-Command", ps], { timeout: 15000 });
+      if (r.code !== 0) {
+        notify({ title: "Copy Failed", body: String(r.stderr ?? "").trim() || "Set-Clipboard failed", level: "error", timeout: 5000 });
+        return;
+      }
+      notify({
+        title: "Copied to Windows Clipboard",
+        body: winPaths.length === 1 ? winPaths[0] : `${winPaths.length} items — paste with Ctrl+V in Explorer`,
+        level: "success",
+      });
+    } catch (e) {
+      notify({ title: "Copy Failed", body: String(e?.message ?? e), level: "error", timeout: 5000 });
+    }
+  }
+
   finishRename(cx) {
     const from = this.renameFrom;
     const to = this.renameInput.value().trim();
@@ -1251,18 +1305,25 @@ export default class IdeSidebar extends View {
   }
 
   // Drops arrive as absolute paths on this computer, and this app is a Windows
-  // binary, so they are always Windows paths. A WSL workspace takes the
-  // /mnt/<drive>/... form instead; a Windows workspace keeps them as-is.
-  // A remote Linux machine has no mapping, so it returns null.
+  // binary, so they are always Windows paths (X:\... or \\wsl.localhost\...).
+  // A Windows workspace keeps them as-is. A WSL workspace maps them to Linux
+  // paths: X:\a\b -> /mnt/x/a/b, \\wsl.localhost\<distro>\rest -> /rest.
+  // A remote Linux machine has no mapping, so a Windows path returns null.
   dropPath(src, winHost) {
     if (winHost) return src;
-    const m = /^([A-Za-z]):[\\/](.*)$/.exec(src);
-    if (!m) return src;
-    if (win()?.platform === "windows" && !/^\/mnt\/[A-Za-z](\/|$)/.test(this.root || this.cwd || "")) return null;
-    return `/mnt/${m[1].toLowerCase()}/${m[2].replace(/\\/g, "/")}`;
+    if (win()?.platform !== "windows") return src;
+    const unc = /^\\\\wsl(?:\.localhost|\$)\\[^\\/]+(?:[\\/](.*))?$/i.exec(src);
+    const drive = /^([A-Za-z]):[\\/](.*)$/.exec(src);
+    if (!unc && !drive) return src; // already a Linux path
+    const isWsl = /wsl/i.test(String(this.on || "")) || /^\/mnt\/[A-Za-z](\/|$)/.test(this.root || this.cwd || "");
+    if (!isWsl) return null;
+    if (unc) return `/${(unc[1] ?? "").replace(/\\/g, "/")}`;
+    return `/mnt/${drive[1].toLowerCase()}/${drive[2].replace(/\\/g, "/")}`;
   }
 
   dropFiles(paths, targetDir, cx) {
+    // Our own internal row drag may also reach on_drop; never copy it.
+    if (this.filesDrag || Date.now() - this.dragEndedAt < 600) return;
     const base = this.root || this.cwd;
     if (!base || !paths?.length) return;
     const now = Date.now();
@@ -1275,7 +1336,7 @@ export default class IdeSidebar extends View {
     const dest = targetDir ? `${base}${sep}${targetDir}` : base;
     const srcs = paths.map((p) => this.dropPath(String(p), winHost)).filter(Boolean);
     if (!srcs.length) {
-      notify({ title: "Drop Failed", body: "These files came from local Windows; this workspace is not a WSL path, so they cannot be copied in.", level: "warning", timeout: 5000 });
+      notify({ title: "Drop Failed", body: `Files from this Windows PC can't be copied to the remote machine "${this.on}".`, level: "warning", timeout: 5000 });
       return;
     }
     cx.spawn(async (cx) => {
@@ -1314,6 +1375,151 @@ export default class IdeSidebar extends View {
     });
   }
 
+  // Absolute path of a rel path, in the same format drag_paths and the Spaces drag use.
+  absOf(rel) {
+    const base = this.root || this.cwd || "";
+    const winSep = !this.on && win()?.platform === "windows";
+    const relDisp = winSep ? rel.replace(/\//g, "\\") : rel;
+    return base ? `${base.replace(/[\\/]+$/, "")}${winSep ? "\\" : "/"}${relDisp}` : relDisp;
+  }
+
+  cancelFilesDrag() {
+    const wasDragging = Boolean(this.filesDrag);
+    this.pressDrag = null;
+    this.filesDrag = null;
+    this.dropOver = null;
+    this.dragPos = null;
+    if (wasDragging) setShared("ide.files.drag", null);
+  }
+
+  // Window-wide move: starts a row drag after 6px, tracks the drop target while dragging.
+  onFilesWindowMove(e, cx) {
+    if (!this.pressDrag) return;
+    if (e?.pressed_button !== "left") {
+      // Released outside the window (no mouse-up seen): cancel.
+      const was = Boolean(this.filesDrag) || this.dropOver !== null;
+      this.cancelFilesDrag();
+      if (was) cx.notify();
+      return;
+    }
+    if (!this.filesDrag) {
+      const dx = e.position.x - this.pressDrag.x;
+      const dy = e.position.y - this.pressDrag.y;
+      if (Math.hypot(dx, dy) <= 6) return;
+      const pressed = this.pressDrag.path;
+      const paths = this.sel.has(pressed) ? [...this.sel] : [pressed];
+      this.filesDrag = { paths };
+      const items = paths.map((rel) => {
+        const name = rel.split("/").pop();
+        const ent = (this.entries.get(parentOf(rel)) ?? []).find((x) => x.name === name);
+        return { abs: this.absOf(rel), dir: Boolean(ent?.dir) };
+      });
+      setShared("ide.files.drag", { seq: Date.now(), on: this.on ?? null, items });
+      this.dropOver = null;
+      this.dropOverSeen = null;
+      this.dropOverSince = Date.now();
+      cx.notify();
+      return;
+    }
+    // Pointer left the tree box: no drop target.
+    const { width, height } = e.bounds ?? {};
+    const lp = e.local_position;
+    const inside = Boolean(lp) && width != null && lp.x >= 0 && lp.y >= 0 && lp.x <= width && lp.y <= height;
+    if (!inside && this.dropOver !== null) {
+      this.dropOver = null;
+      cx.notify();
+    }
+    // Ghost card position: only re-render when it moved >= 2px or entered/left the pane.
+    const prevPos = this.dragPos;
+    this.dragPos = inside ? { x: lp.x, y: lp.y, w: width } : null;
+    const moved = !prevPos !== !this.dragPos || (this.dragPos && (Math.abs(prevPos.x - lp.x) >= 2 || Math.abs(prevPos.y - lp.y) >= 2));
+    if (moved) cx.notify();
+  }
+
+  // Hover-to-expand: a collapsed folder that stays the drop target for 700ms opens
+  // (expand only, never collapse). A timer, because a resting pointer sends no moves.
+  scheduleHoverExpand(target, cx) {
+    const seq = (this.hoverExpandSeq = (this.hoverExpandSeq ?? 0) + 1);
+    if (!target || this.folders.has(target)) return;
+    cx.timer.after(700, (cx2) => {
+      if (seq !== this.hoverExpandSeq || !this.filesDrag || this.dropOver !== target || this.folders.has(target)) return;
+      this.toggleFolder(target, cx2);
+    });
+  }
+
+  onFilesWindowUp(_e, cx) {
+    const drag = this.filesDrag;
+    const target = this.dropOver;
+    this.pressDrag = null;
+    this.filesDrag = null;
+    this.dropOver = null;
+    this.dragPos = null;
+    // Plain clicks never set dragEndedAt, so the click that follows still selects/opens.
+    if (!drag) return;
+    this.dragEndedAt = Date.now();
+    if (target !== null) this.moveInto(drag.paths, target, cx);
+    // The Spaces sidebar reads the shared drag on its own mouse-up; keep it briefly.
+    cx.timer.after(400, () => setShared("ide.files.drag", null));
+    cx.notify();
+  }
+
+  moveInto(relPaths, targetDir, cx) {
+    const base = this.root || this.cwd;
+    if (!base || !relPaths?.length) return;
+    const winHost = !this.on && win()?.platform === "windows";
+    const plan = [];
+    for (const src of relPaths) {
+      if (targetDir === src || targetDir.startsWith(`${src}/`)) continue; // into itself
+      if (parentOf(src) === targetDir) continue; // already there
+      const name = src.split("/").pop();
+      const destRel = targetDir ? `${targetDir}/${name}` : name;
+      plan.push({ name, srcRel: src, srcAbs: this.absOf(src), destRel, destAbs: this.absOf(destRel) });
+    }
+    if (!plan.length) return;
+    cx.spawn(async (cx) => {
+      const moved = [];
+      let failure = null;
+      for (const item of plan) {
+        try {
+          const exists = winHost
+            ? (await exec("powershell", ["-NoProfile", "-Command", `Test-Path -LiteralPath '${winLit(item.destAbs)}'`], { on: this.on })).stdout?.trim() === "True"
+            : (await exec("test", ["-e", item.destAbs], { on: this.on })).code === 0;
+          if (exists) {
+            notify({ title: "Move Skipped", body: `${item.name} already exists in ${targetDir || "project root"}`, level: "warning", timeout: 4000 });
+            continue;
+          }
+          if (winHost) {
+            const r = await exec("powershell", ["-NoProfile", "-Command", `Move-Item -LiteralPath '${winLit(item.srcAbs)}' -Destination '${winLit(item.destAbs)}'`], { on: this.on });
+            if (r && r.code !== 0) throw new Error((r.stderr || r.stdout || "move failed").trim());
+          } else {
+            const r = await exec("mv", ["-n", item.srcAbs, item.destAbs], { on: this.on });
+            if (r && r.code !== 0) throw new Error((r.stderr || r.stdout || "move failed").trim());
+          }
+          moved.push(item);
+        } catch (e) {
+          failure = String(e?.message ?? e);
+          break;
+        }
+      }
+      if (moved.length) {
+        bumpGitDirty();
+        notifyFilesDeleted(moved.map((m) => m.srcAbs), base, this.on);
+        if (this.activeFile && moved.some((m) => this.activeFile === m.srcRel || this.activeFile.startsWith(`${m.srcRel}/`))) {
+          this.activeFile = null;
+        }
+        if (targetDir) this.folders.add(targetDir);
+        this.sel.clear();
+        notify({ title: "Moved", body: `${moved.length} item(s) → ${targetDir || "project root"}`, level: "success" });
+      }
+      if (failure) {
+        this.note = failure;
+        notify({ title: "Move Failed", body: failure, level: "error", timeout: 5000 });
+      }
+      this.refresh(cx, { force: true });
+      cx.notify();
+    });
+  }
+
   async addToGitignore(rel, cx) {
     if (!this.root) return;
     const sep = !this.on && win()?.platform === "windows" ? "\\" : "/";
@@ -1335,6 +1541,7 @@ export default class IdeSidebar extends View {
     const items = [];
     if (!multiSel) {
       if (!entry.dir) items.push({ id: "open", label: "Open in Editor", hint: "Enter" });
+      if (!entry.dir && /\.(md|markdown|mdx|pdf|png|jpe?g|gif|webp|svg|bmp|ico)$/i.test(String(entry.name ?? path))) items.push({ id: "preview", label: "Open Preview" });
       items.push({
         id: "reveal_os",
         label: "Open in File Explorer",
@@ -1352,6 +1559,7 @@ export default class IdeSidebar extends View {
       items.push({ sep: true });
       items.push({ id: "rename", label: "Rename…" });
     }
+    if (win()?.platform === "windows") items.push({ id: "copy_os", label: multiSel ? `Copy ${targets.length} Items to Windows Clipboard` : "Copy to Windows Clipboard" });
     items.push({ id: "delete", label: multiSel ? `Delete Selected (${targets.length})` : "Delete", danger: true });
     items.push({ sep: true });
     if (multiSel) {
@@ -1526,7 +1734,13 @@ export default class IdeSidebar extends View {
     if (act.id === "refresh") return this.refresh(cx, { force: true });
 
     if (act.id === "open") return this.openFile(path, 1, cx);
+    if (act.id === "preview") return openPreviewWindow({ file: path, root: this.root || this.cwd, on: this.on ?? null });
     if (act.id === "reveal_os") return this.revealInOsFileManager(path, Boolean(p.dir), cx);
+    if (act.id === "copy_os") {
+      const rels = p.source === "explorer" && Array.isArray(p.paths) && p.paths.length ? p.paths : [path];
+      cx.spawn(async () => this.copyFilesToOsClipboard(rels));
+      return;
+    }
     if (act.id === "diff") return this.showDiff(path, Boolean(p.staged), Boolean(p.untracked || p.status === "?"), cx);
     if (act.id === "resolve") {
       return openOverlay({ mod: "merge-editor", kind: "popup", at: "top", offset: 24, width: 0.76, height: 0.90, props: { file: path } });
@@ -1862,6 +2076,9 @@ export default class IdeSidebar extends View {
         if (this.pendingRevealPath && this.pendingRevealPath === path) {
           activeRowIdx = rows.length;
         }
+        const dropHere = Boolean(this.filesDrag) && entry.dir && this.dropOver === path;
+        // Dragging a row that is part of a multi-selection drags the whole selection.
+        const dragAbs = isSel && this.sel.size > 1 ? [...this.sel].map((p) => this.absOf(p)) : [this.absOf(path)];
         rows.push(
           h_flex()
             .id(`ide-f-${path}`)
@@ -1874,10 +2091,29 @@ export default class IdeSidebar extends View {
             .rounded(4)
             .cursor_pointer()
             .tooltip(this.formatPathTooltip(path, base, entry.name))
-            .when(isActive, (el) => el.bg(t.selected).text_color(t.foreground).font_semibold())
-            .when(!isActive && isSel, (el) => el.bg(t.hover).text_color(t.foreground))
-            .when(!isActive && !isSel, (el) => el.hover((s) => s.bg(t.hover)))
+            .drag_paths(dragAbs, { on: this.on ?? null })
+            .when(isActive && !dropHere, (el) => el.bg(t.selected).text_color(t.foreground).font_semibold())
+            .when(!isActive && isSel && !dropHere, (el) => el.bg(t.hover).text_color(t.foreground))
+            .when(!isActive && !isSel && !dropHere, (el) => el.hover((s) => s.bg(t.hover)))
+            .when(dropHere, (el) => el.bg(t.accent + "33").border_1().border_color(t.accent))
+            .when(Boolean(this.filesDrag) && this.filesDrag.paths.includes(path), (el) => el.opacity(0.45))
+            .on_mouse_down("left", (e, cx) => {
+              // No stop_propagation: click and selection must keep working.
+              this.pressDrag = { path, isDir: entry.dir, name: entry.name, open, gx: e.local_position?.x ?? 12, gy: e.local_position?.y ?? 10, x: e.position.x, y: e.position.y };
+            })
+            .on_mouse_move((_e, cx) => {
+              if (!this.filesDrag) return;
+              cx.stop_propagation();
+              const target = entry.dir ? path : parentOf(path);
+              if (target !== this.dropOver) {
+                this.dropOver = target;
+                this.scheduleHoverExpand(target, cx);
+                cx.notify();
+              }
+            })
             .on_click((e, cx) => {
+              // A drag release must not also open or select the row.
+              if (Date.now() - this.dragEndedAt < 250) return;
               const m = e?.modifiers;
               if (m && (m.control || m.platform)) return this.toggleSelect(path, cx);
               if (m && m.shift) return this.selectRange(path, cx);
@@ -1960,8 +2196,17 @@ export default class IdeSidebar extends View {
       .child(
         div().flex_1().min_h(0).relative()
           .on_drop((e, cx) => this.dropFiles(e?.paths, "", cx))
+          .on_window_mouse_move((e, cx) => this.onFilesWindowMove(e, cx))
+          .on_window_mouse_up("left", (e, cx) => this.onFilesWindowUp(e, cx))
           .child(
             v_flex().id("ide-exp-tree").track_scroll(this.treeScroll).absolute().inset_0().overflow_y_scroll().p(2)
+              .when(Boolean(this.filesDrag) && this.dropOver === "", (el) => el.border_1().border_color(t.accent))
+              .on_mouse_move((_e, cx) => {
+                // Empty tree background = project root.
+                if (!this.filesDrag || this.dropOver === "") return;
+                this.dropOver = "";
+                cx.notify();
+              })
               .on_mouse_down("right", (_e, cx) => {
                 cx.stop_propagation();
                 this.sel.clear();
@@ -1971,7 +2216,35 @@ export default class IdeSidebar extends View {
               .children(rows)
               .when(rows.length === 0, (el) => el.child(div().p(10).text_size(12).text_color(t.dim).child(this.error || (this.loadingExplorer ? "Loading files…" : "No files")))),
           )
-          .child(Scrollbar.vertical("ide-exp-tree").absolute().inset_0()),
+          .child(Scrollbar.vertical("ide-exp-tree").absolute().inset_0())
+          .when(Boolean(this.filesDrag) && Boolean(this.dragPos), (el) => {
+            const d = this.filesDrag;
+            const p = this.dragPos;
+            const dp = this.pressDrag;
+            const name = dp?.name ?? (d?.paths?.[0] ?? "").split("/").pop();
+            const isDir = Boolean(dp?.isDir);
+            const open = Boolean(dp?.open);
+            const gx = dp?.gx ?? 12;
+            const count = d?.paths?.length ?? 1;
+            el.child(
+              div().absolute()
+                // Float just above the pointer: a card under the pointer would hide the row being targeted.
+                .left(Math.round(p.x - gx)).top(Math.round(p.y < 34 ? p.y + 30 : p.y - 32))
+                .w(Math.max(120, Math.min(p.w - 8, 260))).h(24)
+                .flex().flex_row().items_center().gap(6).px(8)
+                .rounded(6).bg(String(t.raised || t.background).slice(0, 7)).border_1().border_color(t.accent).shadow_lg()
+                .child(renderFileIcon(div, svg, name, isDir, open, cfg.iconTheme, t))
+                .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(name))
+                .when(count > 1, (c) => c.child(div().px(5).rounded(8).bg(t.accent).text_color("#ffffff").text_size(10.5).font_semibold().child(`+${count - 1}`)))
+            );
+            if (this.dropOver !== null) {
+              const label = this.dropOver === "" ? "Move to project root" : `Move into ${this.dropOver.split("/").pop()}`;
+              el.child(
+                div().absolute().left(6).bottom(6).px(8).py(3).rounded(5).bg(t.accent).text_color("#ffffff").text_size(11).child(label)
+              );
+            }
+            return el;
+          })
       );
   }
 
