@@ -3,7 +3,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, setShared } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, setShared, notify } from "herdr";
 
 function place(s) {
   const tabs = new Set((s.tabs ?? []).map((c) => c.id));
@@ -23,8 +23,13 @@ function items(p, git) {
   if (p.tab === "blank") {
     return [[p.machine ? `New space on ${p.machine}` : "New space here", "space.new", { machine: p.machine ?? "" }]];
   }
+  const space = spaces().find((s) => s.id === tg.id);
+  const folder = p.session?.cwd || (space && place(space));
+  const machine = p.session?.machine ?? space?.machine ?? null;
   return [
     ...(p.session ? [["New session", "session.new", p.session]] : []),
+    // Near the top, before the git items that load later, so it shows up at once in a fixed spot.
+    ...(folder ? [["Open in File Explorer", "reveal", { folder, machine }]] : []),
     ["Rename", "space.rename", { id: tg.id }],
     ...(git ? [["New worktree", "worktree", { space: tg.id, action: "new" }], ["Open worktree", "worktree", { space: tg.id, action: "open" }]] : []),
     ...(git === "linked" ? [["Remove worktree", "worktree", { space: tg.id, action: "remove" }]] : []),
@@ -67,12 +72,33 @@ function newSession(args) {
 }
 
 function menuIcon(command) {
-  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command === "worktree" ? "git-branch" : command === "space.new" || command === "session.new" ? "plus" : "terminal";
+  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command === "worktree" ? "git-branch" : command === "space.new" || command === "session.new" ? "plus" : command === "reveal" ? "folder" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 
+// Open a folder in Windows File Explorer. On this PC a folder is a Windows path; for a WSL machine
+// wslpath turns the Linux path into a Windows one; a remote SSH machine cannot be shown in Explorer.
+async function revealFolder(folder, machine) {
+  try {
+    if (!machine) {
+      // explorer.exe often returns exit code 1 even on success, so the code is ignored.
+      await exec("explorer.exe", [folder], {});
+      return;
+    }
+    const r = await exec("wslpath", ["-w", folder], { on: machine, timeout: 8000 }).catch(() => null);
+    const winPath = r?.code === 0 ? String(r.stdout ?? "").trim() : "";
+    if (winPath) {
+      await exec("explorer.exe", [winPath], {});
+      return;
+    }
+    notify({ title: "Can't open in File Explorer", body: `${folder} is on the remote machine "${machine}"`, level: "warning", timeout: 4000 });
+  } catch (e) {
+    notify({ title: "Can't open in File Explorer", body: String(e?.message ?? e), level: "error" });
+  }
+}
+
 function shortcut(name, args) {
-  if (name === "session.new") return "";
+  if (name === "session.new" || name === "reveal") return "";
   const value = args && Object.values(args)[0];
   const k = keys().find((b) => b.section === "global" && (b.action === name || b.action === `${name}:${value}`));
   return k ? k.keys : "";
@@ -81,7 +107,9 @@ function shortcut(name, args) {
 export default class IdeSpaceMenu extends View {
   init(_props, cx) {
     this.at = 0;
-    this.git = null;
+    // spaces-ide passes the git state it already knows, so every item shows at once;
+    // the check below only corrects it (or fills it in when the hint is missing).
+    this.git = props()?.git ?? null;
     this.handle = cx.focus_handle();
     this.handle.focus();
     const p = props();
@@ -89,8 +117,11 @@ export default class IdeSpaceMenu extends View {
     const folder = p?.session?.cwd || (space && place(space));
     if (folder) {
       cx.spawn(async (cx2) => {
-        this.git = await checkout(folder, space?.machine ?? p?.session?.machine ?? null).catch(() => null);
-        cx2.notify();
+        const git = await checkout(folder, space?.machine ?? p?.session?.machine ?? null).catch(() => this.git);
+        if (git !== this.git) {
+          this.git = git;
+          cx2.notify();
+        }
       });
     }
   }
@@ -107,6 +138,12 @@ export default class IdeSpaceMenu extends View {
     if (it[1] === "session.close") {
       closeSession(it[2]);
       closeOverlay(p?.overlay);
+      return;
+    }
+    if (it[1] === "reveal") {
+      // Close only after Explorer has been started: closing the popup unloads this mod,
+      // which drops its still-pending exec calls.
+      revealFolder(it[2].folder, it[2].machine).catch(() => {}).finally(() => closeOverlay(p?.overlay));
       return;
     }
     closeOverlay(p?.overlay);

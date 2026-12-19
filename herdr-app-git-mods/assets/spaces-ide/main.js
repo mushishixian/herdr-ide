@@ -1110,6 +1110,13 @@ export default class Spaces extends View {
     });
   }
 
+  menuGitHint(w, item) {
+    const key = item?.cwd ? gitKey(w.machine ?? null, item.cwd) : where(w, panes());
+    if (!(key in this.git) || this.unsure.has(key)) return undefined;
+    const info = this.git[key];
+    return info ? (info.linked ? "linked" : "main") : null;
+  }
+
   menu(w, item) {
     const session = item
       ? {
@@ -1126,7 +1133,9 @@ export default class Spaces extends View {
       kind: "popup",
       width: 200,
       height: 260,
-      props: { tab: "space", target: { id: w.id }, session },
+      // Git state this sidebar already knows, so the menu shows its worktree items at once
+      // (undefined = not checked yet: the menu then asks git itself).
+      props: { tab: "space", target: { id: w.id }, session, git: this.menuGitHint(w, item) },
     });
   }
 
