@@ -2861,15 +2861,6 @@ export default class IdeSidebar extends View {
             el.child(div().px(5).py(1).rounded(4).bg(t.accent + "22").text_size(10.5).text_color(t.accent).child(curSyncBadge)),
           )
           .child(div().flex_1())
-          .child(
-            div()
-              .id("ide-jenkins-btn")
-              .px(9).py(4).rounded(6).text_size(11.5).cursor_pointer()
-              .when(this.jenkinsOpen, (el) => el.bg(t.selected).text_color(t.foreground).font_semibold())
-              .when(!this.jenkinsOpen, (el) => el.text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
-              .on_click((_e, cx2) => this.toggleJenkinsPanel(cx2))
-              .child(`Jenkins ${this.jenkinsOpen ? "▴" : "▾"}`),
-          )
           .child(tabBtn("settings", "⚙")),
       )
       .when(this.jenkinsOpen, (el) => el.child(this.renderJenkinsPanel(t, cx)))

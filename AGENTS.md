@@ -89,5 +89,5 @@ cd herdr-app-git-mods
 ## 安全
 
 - `herdr-app-git-mods/bundle/ai-commit.json` 含明文 `api_key` 且已入库。不要外传 zip 或该文件；如已公开需换 key 并移出版本库。
-- **`~/.config/herdr-app/jenkins.json`（Windows 侧 `%USERPROFILE%\.config\herdr-app\jenkins.json`）含 Jenkins API Token，只存本机runtime 配置**：`export-bundle.ps1` 的文件清单是显式列表、没有它，不要加；也不要拷进 `bundle/` 或仓库。`ctrl+alt+j`（`ide-sidebar.jenkinsBuild`）按当前 pane cwd 在 `jobs` 里找最长前缀映射，POST `/job/.../build` 后轮询队列与构建状态并通知。注意 Jenkins 返回的队列/构建链接用的是它自己的规范域名（可能是内网 DNS 名，本机解析不到或连不上），代码会把这些链接的 origin 换回配置里的 `url` 再轮询——不要直接用返回的 URL。侧栏右上角 `Jenkins ▾` 按钮下拉列出全部 Job（`fetchJenkinsJobs` 一次拉取、缓存 2 分钟、↻ 可强刷，色点为上次构建状态色），点选直接构建（该 Job 若在 `jobs` 映射里配了参数会复用）；映射只影响 `ctrl+alt+j` 的按目录查找和下拉里「当前项目」的高亮。
+- **`~/.config/herdr-app/jenkins.json`（Windows 侧 `%USERPROFILE%\.config\herdr-app\jenkins.json`）含 Jenkins API Token，只存本机runtime 配置**：`export-bundle.ps1` 的文件清单是显式列表、没有它，不要加；也不要拷进 `bundle/` 或仓库。`ctrl+alt+j`（`ide-sidebar.jenkinsBuild`）按当前 pane cwd 在 `jobs` 里找最长前缀映射，POST `/job/.../build` 后轮询队列与构建状态并通知。注意 Jenkins 返回的队列/构建链接用的是它自己的规范域名（可能是内网 DNS 名，本机解析不到或连不上），代码会把这些链接的 origin 换回配置里的 `url` 再轮询——不要直接用返回的 URL。侧栏右上角的 `Jenkins ▾` 下拉按钮已按用户要求移除（全部 Job 列表面板 `renderJenkinsPanel`/`fetchJenkinsJobs` 代码仍在，但目前没有入口）；顶栏 `Jenkins` 按钮与 `ctrl+alt+j` 只构建当前项目，`jobs` 映射决定按目录查找。
 - `bundle/` 的配置含个人设置（布局、键位、AI 接口地址/模型），分发前确认对象。
