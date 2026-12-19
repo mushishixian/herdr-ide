@@ -2373,7 +2373,7 @@ export default class IdeSidebar extends View {
               .items_center()
               .cursor_pointer()
               .hover((s) => s.bg(t.hover))
-              .on_click(() => openOverlay({ mod: "git-branch", kind: "popup", at: "top", offset: 40, width: 540, height: 0.72 }))
+              .on_click(() => openOverlay({ mod: "git-branch", kind: "window", key: "git-branch", width: 540, height: 0.72 }))
               .child(svg("mods/workspace-chrome/branch.svg").size(12).text_color(t.accent))
               .child(div().max_w(100).truncate().text_size(12).font_semibold().child(this.branch || "git")),
           )

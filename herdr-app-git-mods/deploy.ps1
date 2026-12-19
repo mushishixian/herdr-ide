@@ -84,7 +84,7 @@ foreach ($m in $branchModes) {
   }
   Deploy-Mod $m.name @{
     place = "none"; title = $m.title
-    overlay = @{ kind = "popup"; at = "top"; offset = 40; width = 540; height = $m.height }
+    overlay = @{ kind = "window"; key = $m.name; width = 540; height = $m.height }
   } $code
 }
 
@@ -103,7 +103,7 @@ foreach ($a in $actions) {
   $code = Inline-ForcedMode $qaRaw "{ action: `"$($a.action)`" }"
   Deploy-Mod $a.name @{
     place = "none"; title = $a.title
-    overlay = @{ kind = "popup"; at = "top"; offset = 40; width = $a.width; height = $a.height }
+    overlay = @{ kind = "window"; key = $a.name; width = $a.width; height = $a.height }
   } $code
 }
 
@@ -189,6 +189,13 @@ Deploy-Mod "ide-recent" @{
   place = "none"; title = "Recent Files"
   overlay = @{ kind = "popup"; at = "top"; offset = 32; width = 560; height = 420 }
 } $rcCode
+
+# Open-file-on-screen picker (terminal menu / Ctrl+Alt+F)
+$sfCode = Bundle-WithCommon "src\screen-files.js"
+Deploy-Mod "screen-files" @{
+  place = "none"; title = "Open File on Screen"
+  overlay = @{ kind = "window"; key = "screen-files"; width = 620; height = 460 }
+} $sfCode
 
 # Space/session switcher popup (Ctrl+Alt+E)
 $ssCode = Bundle-WithCommon "src\space-session.js"

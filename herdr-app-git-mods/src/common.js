@@ -129,6 +129,18 @@ function renderFileIcon(divFn, svgFn, name, isDir, isOpen, iconTheme, t, imageFn
     .child(info.badge);
 }
 
+// A popup opened as kind "window" so it can be dragged: only the top `dragBar` px drag
+// it (a press the mod doesn't stop drags a window); a press anywhere outside closes it.
+const WINDOW_DRAG_BAR = 40;
+function popupWindow(el, close, dragBar = WINDOW_DRAG_BAR) {
+  return el
+    .on_mouse_down("left", (e, cx) => {
+      if ((e?.local_position?.y ?? 0) > dragBar) cx.stop_propagation();
+    })
+    .on_mouse_down_out(() => close());
+}
+
+
 async function execRg(args, cwd, on) {
   for (const bin of ["rg", "/usr/bin/rg", "/home/xian/.local/bin/rg"]) {
     try {
@@ -1051,6 +1063,160 @@ function openPreviewWindow({ file, root, on }) {
   });
 }
 
+const LINK_RESOLVE_SH = `
+target="$1"
+base="$2"
+space_root="$3"
+editor_cwd="$4"
+
+case "$target" in
+  "~/"*) target="$HOME/\${target#~/}" ;;
+esac
+
+check_path() {
+  cand="$1"
+  [ -n "$cand" ] || return 1
+  if [ -f "$cand" ]; then
+    abs=$(realpath "$cand" 2>/dev/null || printf '%s' "$cand")
+    printf 'FILE\n%s\n' "$abs"
+    return 0
+  fi
+  if [ -d "$cand" ]; then
+    abs=$(realpath "$cand" 2>/dev/null || printf '%s' "$cand")
+    printf 'DIR\n%s\n' "$abs"
+    return 0
+  fi
+  return 1
+}
+
+case "$target" in
+  /*)
+    check_path "$target" && exit 0
+    ;;
+  *)
+    for d in "$base" "$editor_cwd" "$space_root"; do
+      [ -n "$d" ] && check_path "$d/$target" && exit 0
+    done
+    for d in "$base" "$editor_cwd" "$space_root"; do
+      if [ -n "$d" ] && [ -d "$d" ]; then
+        top=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null || true)
+        [ -n "$top" ] && check_path "$top/$target" && exit 0
+      fi
+    done
+    ;;
+esac
+printf 'MISS\n'
+`;
+
+const LINK_RESOLVE_NODE = `
+const fs = require("fs");
+const path = require("path");
+const { execFileSync } = require("child_process");
+const [target, base, spaceRoot, editorCwd] = process.argv.slice(1);
+function check(p) {
+  if (!p) return null;
+  try {
+    const st = fs.statSync(p);
+    const abs = fs.realpathSync(p);
+    if (st.isFile()) return ["FILE", abs];
+    if (st.isDirectory()) return ["DIR", abs];
+  } catch {}
+  return null;
+}
+if (path.isAbsolute(target)) {
+  const r = check(target);
+  if (r) { console.log(r[0] + "\\n" + r[1]); process.exit(0); }
+} else {
+  const dirs = [base, editorCwd, spaceRoot].filter(Boolean);
+  for (const d of dirs) {
+    const r = check(path.join(d, target));
+    if (r) { console.log(r[0] + "\\n" + r[1]); process.exit(0); }
+  }
+  for (const d of dirs) {
+    try {
+      const top = execFileSync("git", ["-C", d, "rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
+      const r = check(path.join(top, target));
+      if (r) { console.log(r[0] + "\\n" + r[1]); process.exit(0); }
+    } catch {}
+  }
+}
+console.log("MISS");
+`;
+
+// Resolve a path seen in a terminal (absolute, ~/, or relative to its cwd / editor / space / git top)
+// on the terminal's machine and open it like a Ctrl+click. Returns "handled" or "pass".
+async function openTerminalPath({ candidate, linkPath = null, line = null, source = {} }) {
+  if (!candidate) return "pass";
+  const on = source.machine ?? null;
+  const allSpaces = spaces();
+  const srcSpace = (source.space && allSpaces.find((s) => s.id === source.space)) || allSpaces.find((s) => s.active) || null;
+  const srcTabId = source.tab || srcSpace?.tabs?.find((t) => t.active)?.id || null;
+  const allPanes = panes();
+  const tabPanes = srcTabId ? allPanes.filter((p) => p.tab === srcTabId) : [];
+  const trackedId = srcTabId ? shared("ide.editor.paneByTab")?.[srcTabId] : null;
+  const editorPane = tabPanes.find((p) => isEditorPane(p, trackedId)) ?? null;
+
+  const baseDir = source.cwd || "";
+  const editorCwd = editorPane?.cwd || "";
+  const spaceRoot = srcSpace?.folder || tabPanes.find((p) => p.cwd)?.cwd || "";
+
+  let kind = null;
+  let abs = null;
+
+  if (linkPath && !on && win()?.platform === "windows") {
+    kind = "FILE";
+    abs = linkPath;
+  } else if (on !== null || win()?.platform !== "windows") {
+    const r = await exec("sh", ["-c", LINK_RESOLVE_SH, "link", candidate, baseDir, spaceRoot, editorCwd], {
+      cwd: baseDir || spaceRoot || undefined,
+      on,
+      timeout: 4000,
+    }).catch(() => null);
+    const lines = (r?.stdout || "").trim().split("\n");
+    if (lines[0] === "FILE" || lines[0] === "DIR") {
+      kind = lines[0];
+      abs = lines[1] || candidate;
+    }
+  } else {
+    const r = await exec("node", ["-e", LINK_RESOLVE_NODE, candidate, baseDir, spaceRoot, editorCwd], {
+      cwd: baseDir || spaceRoot || undefined,
+      on: null,
+      timeout: 4000,
+    }).catch(() => null);
+    const lines = (r?.stdout || "").trim().split(/\r?\n/);
+    if (lines[0] === "FILE" || lines[0] === "DIR") {
+      kind = lines[0];
+      abs = lines[1] || candidate;
+    }
+  }
+
+  if (!kind || !abs) return "pass";
+
+  if (srcSpace && !srcSpace.active) run("space.select", { id: srcSpace.id });
+  if (srcTabId && !srcSpace?.tabs?.find((t) => t.id === srcTabId)?.active) run("tab.select", { id: srcTabId });
+
+  const norm = (s) => String(s || "").replace(/[\\/]+$/, "");
+  const rootCand = [editorCwd, spaceRoot, baseDir].map(norm).find((r) => r && (abs === r || abs.startsWith(r + "/") || abs.startsWith(r + "\\")));
+  const sep = !on && win()?.platform === "windows" ? "\\" : "/";
+  const idxLast = abs.lastIndexOf(sep);
+  const parentDir = idxLast > 0 ? abs.slice(0, idxLast) : abs;
+  const root = rootCand || norm(editorCwd || spaceRoot || baseDir || parentDir);
+  const file = rootCand && abs.startsWith(rootCand + sep) ? abs.slice(rootCand.length + 1) : abs;
+
+  if (kind === "DIR") {
+    setShared("ide.explorer.reveal", {
+      file: abs,
+      root,
+      on,
+      seq: (shared("ide.explorer.reveal")?.seq ?? 0) + 1,
+    });
+    return "handled";
+  }
+
+  openInCenterEditor({ file, root, on, line: line ?? 1, direct: false });
+  return "handled";
+}
+
 function openInCenterEditor({ file, root, on, line, direct }, cx) {
   if (isImageFile(file) || PREVIEW_PDF_RE.test(String(file || ""))) {
     const seq = (shared("ide.image.open")?.seq ?? 0) + 1;
@@ -1806,7 +1972,7 @@ function showAiCommitLogPopup({ title, status, error, logs, draft, needEdit, roo
     on: on ?? null,
   });
   if (!shared("ide.aiLog.open")) {
-    openOverlay({ mod: "git-ai-log", kind: "popup", at: "top", offset: 40, width: 660, height: 480 });
+    openOverlay({ mod: "git-ai-log", kind: "window", key: "git-ai-log", width: 660, height: 480 });
   }
 }
 
@@ -2683,6 +2849,66 @@ function fetchTerminalRows(addr, fromRow, toRow) {
     const r = terminalRows(addr, from, Math.min(128, toRow - from + 1));
     if (!r?.rows?.length) break;
     out.push(...r.rows);
+  }
+  return out;
+}
+// Path-looking tokens: ~/..., ./..., ../..., /abs..., C:\win..., or relative a/b/c (needs a slash).
+const TERM_PATH_RE = /(?:~\/|\.{1,2}\/|\/)[^\s'"`<>|()\[\]{},;]+|[A-Za-z]:\\[^\s'"`<>|()\[\]{},;]+|[\w.@-]+(?:\/[\w.@+-]+)+/g;
+// Tokens of ONE logical line, left to right: [{ text, path, line }].
+function pathTokensOfLine(lineText) {
+  const out = [];
+  const strip = (s) => {
+    let t = s;
+    while (/[.:,;)'"]$/.test(t)) t = t.slice(0, -1);
+    return t;
+  };
+  for (const m of lineText.matchAll(TERM_PATH_RE)) {
+    const i = m.index;
+    const path = strip(m[0]);
+    if (path.length < 3) continue;
+    const before = lineText.slice(0, i);
+    if (/:\/?$/.test(before)) continue; // https://... and other scheme URLs
+    if (path.includes("://") || path.startsWith("//")) continue;
+    if (/^\/+$/.test(path)) continue;
+    let line = null;
+    let text = path;
+    const suf = /^:(\d+)(?::\d+)?/.exec(lineText.slice(i + path.length));
+    if (suf) {
+      line = Number(suf[1]);
+      text = strip(lineText.slice(i, i + path.length + suf[0].length));
+    }
+    out.push({ text, path, line });
+  }
+  return out;
+}
+// Scan the last `maxRows` rows of a terminal for path tokens, bottom-most first, deduped by path.
+function scanTerminalPaths(addr, maxRows = 400) {
+  const head = terminalRows(addr, 0, 1);
+  const total = head?.total ?? 0;
+  if (!total) return [];
+  const from = Math.max(0, total - maxRows);
+  const rows = fetchTerminalRows(addr, from, total - 1);
+  // Join soft-wrapped rows (wrapped === true continues into the next row) into logical lines.
+  const logical = [];
+  let cur = "";
+  for (const r of rows) {
+    cur += unwrapCellText(r.cells);
+    if (!r.wrapped) {
+      logical.push(cur);
+      cur = "";
+    }
+  }
+  if (cur) logical.push(cur);
+  logical.reverse();
+  const out = [];
+  const seen = new Set();
+  for (const line of logical) {
+    for (const t of pathTokensOfLine(line)) {
+      if (seen.has(t.path)) continue;
+      seen.add(t.path);
+      out.push(t);
+      if (out.length >= 60) return out;
+    }
   }
   return out;
 }

@@ -29,9 +29,8 @@ export default class GitStatus extends View {
   openGit(mode) {
     openOverlay({
       mod: "git-branch",
-      kind: "popup",
-      at: "top",
-      offset: 40,
+      kind: "window",
+      key: "git-branch",
       width: 540,
       height: mode === "rename" || mode === "new" ? 0.45 : 0.72,
       props: { mode },

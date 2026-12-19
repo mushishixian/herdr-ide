@@ -19,6 +19,8 @@ export default class GitQuickAction extends View {
     this.done = false;
     this.needEdit = false;
     this.handle = cx.focus_handle();
+    this.handle.focus();
+    cx.timer.after(150, () => this.handle.focus());
     this.input = InputState.new({ placeholder: "Commit message…" });
     this.input.on("change", (_e, cx) => {
       this.draft = this.input.value();
@@ -204,7 +206,7 @@ export default class GitQuickAction extends View {
   render(cx) {
     if (this.action === "ai-log") this.loadSharedLog(cx);
     const t = theme();
-    return v_flex()
+    return popupWindow(v_flex()
       .id("git-quick-action")
       .track_focus(this.handle)
       .w_full()
@@ -235,6 +237,7 @@ export default class GitQuickAction extends View {
                 .px(7).py(2).rounded(4).bg(t.raised).text_size(11)
                 .text_color(this.copiedLog ? t.ansi2 : t.muted)
                 .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                 .on_click((_e, cx2) => {
                   const full = [this.status, this.error ? `Error: ${this.error}` : "", ...(this.logs ?? [])].filter(Boolean).join("\n");
                   cx2.write_to_clipboard(full);
@@ -255,6 +258,7 @@ export default class GitQuickAction extends View {
               .text_color(t.muted)
               .cursor_pointer()
               .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .on_click(() => this.close())
               .child(this.done ? "Done (Esc)" : "Esc"),
           ),
@@ -347,6 +351,6 @@ export default class GitQuickAction extends View {
                   .child("Commit (Enter)"),
               ),
           ),
-      );
+      ), () => this.close());
   }
 }

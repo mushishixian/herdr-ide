@@ -477,6 +477,7 @@ export default class GitBranch extends View {
         .text_color(active ? t.accent : t.muted)
         .when(this.busy, (el) => el.opacity(0.55))
         .cursor_pointer()
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .tooltip(tip)
         .hover((s) =>
           active
@@ -617,6 +618,7 @@ export default class GitBranch extends View {
           .cursor_pointer()
           .tooltip("Close (Esc)")
           .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click(() => this.close())
           .child("Esc"),
       );
@@ -644,6 +646,7 @@ export default class GitBranch extends View {
             .tooltip(m.key)
             .when(active, (el) => el.bg(t.selected).text_color(t.foreground).font_semibold())
             .when(!active, (el) => el.text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
             .on_click((_e, cx) => this.setMode(m.id, cx))
             .child(svg(`mods/workspace-chrome/${m.icon}.svg`).size(12).text_color(active ? t.accent : t.dim))
             .child(m.label);
@@ -662,6 +665,7 @@ export default class GitBranch extends View {
             .gap(8)
             .cursor_pointer()
             .hover((s) => s.bg(t.hover))
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
             .on_click((_e, cx) => {
               this.mergeFlipped = !this.mergeFlipped;
               this.at = 0;
@@ -709,7 +713,7 @@ export default class GitBranch extends View {
       .items_center()
       .rounded(8)
       .border_1()
-      .border_color(this.inputFocused ? t.accent + "66" : t.border + "66")
+      .border_color(this.inputFocused ? t.accent + "66" : t.border)
       .bg(t.background)
       .child(
         svg(`mods/workspace-chrome/${inputIcon}.svg`)
@@ -997,7 +1001,7 @@ export default class GitBranch extends View {
           )
       : null;
 
-    return v_flex()
+    return popupWindow(v_flex()
       .id("git-branch-popup")
       .track_focus(this.handle)
       .w_full()
@@ -1058,6 +1062,6 @@ export default class GitBranch extends View {
       .when(Boolean(conflictBox), (el) => el.child(conflictBox))
       .when(Boolean(listEl), (el) => el.child(listEl))
       .when(Boolean(hintFooter), (el) => el.child(hintFooter))
-      .when(Boolean(actionFooter), (el) => el.child(actionFooter));
+      .when(Boolean(actionFooter), (el) => el.child(actionFooter)), () => this.close());
   }
 }

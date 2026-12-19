@@ -8,7 +8,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, theme, keys, terminals, panes, exec } from "herdr";
+import { run, props, closeOverlay, theme, keys, terminals, panes, exec, openOverlay } from "herdr";
 
 // Fixed popup size; keep in sync with deploy.ps1 (mod.json overlay).
 const MENU_H = 520;
@@ -122,7 +122,11 @@ function buildRows(p) {
   const parent = term?.parent && all.find((t) => t.address === term.parent);
   // Once they go to the program, Shift+right-click still opens this menu.
   const toProgram = term?.labels?.["herdr.right-click"] === "program";
+  const openRows = term
+    ? [{ label: "Open file on screen…", open: { terminal: term.address }, hint: "" }, { sep: true }]
+    : [];
   return [
+    ...openRows,
     ...splitRows,
     ...(term
       ? [
@@ -151,6 +155,12 @@ export default class IdeTermMenu extends View {
 
   pick(it) {
     if (!it || it.sep) return;
+    if (it.open) {
+      const ov = props()?.overlay;
+      closeOverlay(ov);
+      openOverlay({ mod: "screen-files", props: it.open });
+      return;
+    }
     const tg = props()?.target ?? {};
     closeOverlay(props()?.overlay);
     if (it.fresh) {

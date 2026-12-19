@@ -1030,9 +1030,9 @@ export default class IdeEditor extends View {
       .when(!this.isOverlay || this.imageWindow, (el) => el.size_full().min_h(0))
       .when(this.imageWindow, (el) => el
         .on_mouse_down_out((_e, cx) => this.close(cx))
-        .on_mouse_down("left", (_e, cx) => {
+        .on_mouse_down("left", (e, cx) => {
           this.handle.focus();
-          cx.stop_propagation();
+          if ((e?.local_position?.y ?? 0) > 34) cx.stop_propagation();
         }))
       .bg(t.background)
       .text_color(t.foreground)
@@ -1115,6 +1115,7 @@ export default class IdeEditor extends View {
                     .cursor_pointer()
                     .when(isAct, (el) => el.bg(t.background).text_color(t.foreground).font_semibold())
                     .when(!isAct, (el) => el.text_color(t.muted).hover((s) => s.bg(t.hover)))
+                    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                     .on_click((_e, cx) => {
                       this.activeKey = tb.key;
                       if (tb.kind === "file" && tb.file && tb.root) {
@@ -1150,20 +1151,20 @@ export default class IdeEditor extends View {
               .child(btn("ed-wrap", this.wrapLines ? "换行: 开" : "换行: 关", false, (_e, cx) => {
                 this.wrapLines = !this.wrapLines;
                 cx.notify();
-              }))
+              }).on_mouse_down("left", (_e, cx) => cx.stop_propagation()))
               .when(Boolean(active.file && isImageFile(active.file)), (el2) =>
                 el2.child(btn("ed-view-img", "View Image", true, (_e, cx) => {
                   openInCenterEditor({ file: active.file, root: active.root, on: active.on, line: 1, direct: true }, cx);
-                })),
+                }).on_mouse_down("left", (_e, cx) => cx.stop_propagation())),
               )
               .when(Boolean(active.file && !isImageFile(active.file)), (el2) =>
                 el2.child(btn("ed-open-src", "Edit File", true, (_e, cx) => {
                   const wasOverlay = this.isOverlay;
                   if (wasOverlay) this.close(cx);
                   openInCenterEditor({ file: active.file, root: active.root, on: active.on, line: 1, direct: !wasOverlay }, cx);
-                })),
+                }).on_mouse_down("left", (_e, cx) => cx.stop_propagation())),
               )
-              .child(btn("ed-diff-ref", "↻ Refresh", false, (_e, cx) => this.loadDiffTab(active, cx))),
+              .child(btn("ed-diff-ref", "↻ Refresh", false, (_e, cx) => this.loadDiffTab(active, cx)).on_mouse_down("left", (_e, cx) => cx.stop_propagation())),
           )
           .when(Boolean(active && isVisual), (el) => {
             const g = this.imgGeom(active, cx);
@@ -1172,49 +1173,49 @@ export default class IdeEditor extends View {
             const curName = String(active.file || "").split(/[\\/]/).pop();
             const idx = n > 0 ? active.siblings.indexOf(curName) : -1;
             return el
-              .child(btn("ed-img-out", "−", false, (_e, cx2) => stepImgZoom(0.8, cx2)))
+              .child(btn("ed-img-out", "−", false, (_e, cx2) => stepImgZoom(0.8, cx2)).on_mouse_down("left", (_e, cx) => cx.stop_propagation()))
               .child(div().px(6).text_size(11.5).text_color(t.muted).child(`${pct}%`))
-              .child(btn("ed-img-in", "+", false, (_e, cx2) => stepImgZoom(1.25, cx2)))
+              .child(btn("ed-img-in", "+", false, (_e, cx2) => stepImgZoom(1.25, cx2)).on_mouse_down("left", (_e, cx) => cx.stop_propagation()))
               .child(btn("ed-img-fit", "Fit", active.imgZoom === null, (_e, cx2) => {
                 active.imgZoom = null;
                 active.imgPanX = 0;
                 active.imgPanY = 0;
                 cx2.notify();
-              }))
+              }).on_mouse_down("left", (_e, cx) => cx.stop_propagation()))
               .child(btn("ed-img-100", "1:1", active.imgZoom === 1, (_e, cx2) => {
                 active.imgZoom = 1;
                 active.imgPanX = 0;
                 active.imgPanY = 0;
                 cx2.notify();
-              }))
-              .child(btn("ed-img-ref", "↻", false, (_e, cx2) => (isPdf ? this.renderPdf(active, active.pdfPage || 0, cx2, true) : this.reloadImageTab(active, cx2))))
+              }).on_mouse_down("left", (_e, cx) => cx.stop_propagation()))
+              .child(btn("ed-img-ref", "↻", false, (_e, cx2) => (isPdf ? this.renderPdf(active, active.pdfPage || 0, cx2, true) : this.reloadImageTab(active, cx2))).on_mouse_down("left", (_e, cx) => cx.stop_propagation()))
               .when(isPdf, (el2) =>
                 el2
-                  .child(btn("ed-pdf-prev", "‹", false, (_e, cx2) => this.gotoPdfPage(active, (active.pdfPage || 0) - 1, cx2)))
+                  .child(btn("ed-pdf-prev", "‹", false, (_e, cx2) => this.gotoPdfPage(active, (active.pdfPage || 0) - 1, cx2)).on_mouse_down("left", (_e, cx) => cx.stop_propagation()))
                   .child(div().px(4).text_size(11.5).text_color(t.muted).child(`Page ${(active.pdfPage || 0) + 1} / ${active.pdfPages || "–"}`))
-                  .child(btn("ed-pdf-next", "›", false, (_e, cx2) => this.gotoPdfPage(active, (active.pdfPage || 0) + 1, cx2)))
-                  .child(btn("ed-pdf-open", "↗", false, (_e, cx2) => this.openPdfExternal(active, cx2))),
+                  .child(btn("ed-pdf-next", "›", false, (_e, cx2) => this.gotoPdfPage(active, (active.pdfPage || 0) + 1, cx2)).on_mouse_down("left", (_e, cx) => cx.stop_propagation()))
+                  .child(btn("ed-pdf-open", "↗", false, (_e, cx2) => this.openPdfExternal(active, cx2)).on_mouse_down("left", (_e, cx) => cx.stop_propagation())),
               )
               .when(!isPdf, (el2) =>
                 el2
-                  .child(btn("ed-img-prev", "‹", false, (_e, cx2) => this.stepImage(active, -1, cx2)))
+                  .child(btn("ed-img-prev", "‹", false, (_e, cx2) => this.stepImage(active, -1, cx2)).on_mouse_down("left", (_e, cx) => cx.stop_propagation()))
                   .child(div().px(4).text_size(11.5).text_color(t.muted).child(idx >= 0 ? `${idx + 1} / ${n}` : "–"))
-                  .child(btn("ed-img-next", "›", false, (_e, cx2) => this.stepImage(active, 1, cx2)))
-                  .child(btn("ed-img-bg", IMG_BG_LABEL[this.imgBg] ?? "▦", false, (_e, cx2) => this.cycleImgBg(cx2))),
+                  .child(btn("ed-img-next", "›", false, (_e, cx2) => this.stepImage(active, 1, cx2)).on_mouse_down("left", (_e, cx) => cx.stop_propagation()))
+                  .child(btn("ed-img-bg", IMG_BG_LABEL[this.imgBg] ?? "▦", false, (_e, cx2) => this.cycleImgBg(cx2)).on_mouse_down("left", (_e, cx) => cx.stop_propagation())),
               );
           })
           .when(Boolean(active && isMd), (el) =>
             el
-              .child(btn("ed-md-ref", "↻", false, (_e, cx2) => this.loadMarkdownTab(active, cx2)))
+              .child(btn("ed-md-ref", "↻", false, (_e, cx2) => this.loadMarkdownTab(active, cx2)).on_mouse_down("left", (_e, cx) => cx.stop_propagation()))
               .child(btn("ed-md-edit", "Edit", true, (_e, cx2) => {
                 openInCenterEditor({ file: active.file, root: active.root, on: active.on, line: 1, direct: true }, cx2);
-              })),
+              }).on_mouse_down("left", (_e, cx) => cx.stop_propagation())),
           )
-          .when(this.isOverlay, (el) => el.child(btn("ed-esc", "Esc", false, (_e, cx) => this.close(cx))))
+          .when(this.isOverlay, (el) => el.child(btn("ed-esc", "Esc", false, (_e, cx) => this.close(cx)).on_mouse_down("left", (_e, cx) => cx.stop_propagation())))
           .when(Boolean(active && !isDiff && !isVisual && !isMd), (el) =>
             el
-              .child(btn("ed-mode", this.editing ? "Editing" : "Read-Only", false, (_e, cx) => this.toggleMode(cx)))
-              .when(this.editing, (el2) => el2.child(btn("ed-save", "Save (Ctrl+S)", true, (_e, cx) => this.saveActive(cx)))),
+              .child(btn("ed-mode", this.editing ? "Editing" : "Read-Only", false, (_e, cx) => this.toggleMode(cx)).on_mouse_down("left", (_e, cx) => cx.stop_propagation()))
+              .when(this.editing, (el2) => el2.child(btn("ed-save", "Save (Ctrl+S)", true, (_e, cx) => this.saveActive(cx)).on_mouse_down("left", (_e, cx) => cx.stop_propagation()))),
           ),
       )
       .when(Boolean(active), (el) =>
