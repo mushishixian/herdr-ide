@@ -1,8 +1,9 @@
 {
   "editorEngine": "fresh",
+  "floatingEditor": true,
   "editorPlacement": "center-left",
   "iconTheme": "material",
-  "sidebarWidth": 260,
+  "sidebarWidth": 300,
   "spacesWidth": 210,
   "bottomTermHeight": 160,
   "showHidden": true,
@@ -14,5 +15,8 @@
   "fetchSec": 60,
   "coolInactiveFresh": true,
   "autoRestoreFiles": true,
-  "autoResumeAgent": true
+  "autoResumeAgent": true,
+  "autoReveal": true,
+  "uiScale": 1,
+  "defaultAgent": "auto"
 }

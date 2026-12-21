@@ -1,5 +1,6 @@
 {
   "id": "root",
+  "link_handlers": ["ide-sidebar"],
   "terminal_menu": "ide-term-menu",
   "cloned_from": {
     "name": "main",
