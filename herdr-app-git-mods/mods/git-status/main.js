@@ -1,10 +1,27 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, agents, theme, run, window, keys, openOverlay, shared } from "herdr";
+import { spaces, agents, theme, run, window, keys, openOverlay, shared, setShared, checking } from "herdr";
 
 export default class GitStatus extends View {
   init(_p, cx) {
     this.lastBranchSig = "";
+    this.splashTried = false;
+    cx.timer.every(150, () => {
+      if (this.splashTried || checking()) return;
+      const now = Date.now();
+      if (now - (shared("ide.splash.doneAt") ?? 0) < 60000 || now - (shared("ide.splash.openedAt") ?? 0) < 60000) {
+        this.splashTried = true;
+        return;
+      }
+      try {
+        if (openOverlay({ mod: "startup-splash", kind: "dialog", modal: true, frame: "none", width: 1, height: 1 })) {
+          setShared("ide.splash.openedAt", now);
+          this.splashTried = true;
+        }
+      } catch {
+        // Layout not ready yet; retry on the next tick.
+      }
+    });
     cx.timer.every(800, (cx2) => {
       const space = spaces().find((s) => s.active);
       if (!space) return;

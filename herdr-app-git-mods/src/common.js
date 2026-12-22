@@ -3141,10 +3141,26 @@ async function startJenkinsBuild(cx, cfg, entry, cwd) {
     const b = jenkinsJsonParse((await jenkinsCurl(cfg, on, `${buildUrl}api/json`, false))?.stdout);
     if (b && (b.result || b.building === false)) {
       const ok = b.result === "SUCCESS";
+      // The polled payload already carries the git side (BuildData HEAD +
+      // changeSet since the previous build): surface it, no extra request.
+      const rev = (b.actions ?? []).find((a) => String(a?._class ?? "").endsWith("BuildData"))?.lastBuiltRevision;
+      const commit = rev?.SHA1 || null;
+      const branch = rev?.branch?.[0]?.name?.replace(/^refs\/(?:remotes\/|heads\/)?/, "") || null;
+      const changes = (Array.isArray(b.changeSet?.items) ? b.changeSet.items : []).map((c) => ({
+        sha: c.commitId || null,
+        msg: String(c.msg ?? "").split(/\r?\n/)[0].trim(),
+        author: typeof c.author === "string" ? c.author : c.author?.fullName || null,
+      })).filter((c) => c.sha || c.msg);
+      const latest = changes.find((c) => c.sha === commit) ?? changes[changes.length - 1];
+      const commitInfo = [
+        commit ? `${branch ? `${branch}@` : ""}${commit.slice(0, 7)}` : null,
+        latest?.msg ? `最新修改：${latest.msg.slice(0, 60)}${latest.author ? `（${latest.author}）` : ""}` : null,
+        changes.length > 1 ? `本次共 ${changes.length} 个提交` : null,
+      ].filter(Boolean).join(" · ");
       done(
-        { state: ok ? "success" : "failure", job: entry.job, number: num, buildUrl, result: b.result },
+        { state: ok ? "success" : "failure", job: entry.job, number: num, buildUrl, result: b.result, commit, branch, changes },
         ok ? `Jenkins 构建成功 #${num}` : `Jenkins 构建${b.result === "ABORTED" ? "已中止" : "失败"} #${num}`,
-        `${entry.job} · ${buildUrl}`,
+        `${entry.job} · ${buildUrl}${commitInfo ? ` · ${commitInfo}` : ""}`,
         ok ? "success" : "error",
       );
       return;

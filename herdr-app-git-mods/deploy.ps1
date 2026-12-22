@@ -168,6 +168,10 @@ Deploy-Mod "terminals-bar-git" $null $tbCode
 $toastCode = [System.IO.File]::ReadAllText((Join-Path $repoRoot "src\ide-toast.js"), $utf8NoBom)
 Deploy-Mod "ide-toast" @{ place = "none" } $toastCode
 
+# Startup splash (full-window loading screen; opened by terminals-bar-git / git-status at startup)
+$splashCode = [System.IO.File]::ReadAllText((Join-Path $repoRoot "src\startup-splash.js"), $utf8NoBom)
+Deploy-Mod "startup-splash" @{ place = "none"; title = "Startup"; overlay = @{ kind = "dialog"; modal = $true; frame = "none"; width = 1; height = 1 } } $splashCode
+
 # Git history popups: selected-line history (opened by ide-editor Ctrl+Alt+O or
 # relayed from Fresh via ide-sidebar) and repository commit history (Ctrl+Alt+H).
 $glhRaw = Bundle-WithCommon "src\git-line-history.js"
