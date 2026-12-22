@@ -280,4 +280,12 @@ if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
     Get-Content -Raw -Encoding UTF8 $plugin.FullName | wsl.exe -d $WslDistro -e sh -c $cmd sh $plugin.Name
     Write-Host "Fresh plugin: $($plugin.Name)"
   }
+  # Ensure the Fresh config binds Esc to herdr_float_escape (floating editor
+  # close); inserts it only when missing, so local settings/comments stay.
+  $freshCfgSync = Join-Path $repoRoot "tools\sync-fresh-config.py"
+  if (Test-Path $freshCfgSync) {
+    $freshCfgOut = Get-Content -Raw -Encoding UTF8 $freshCfgSync | wsl.exe -d $WslDistro -e python3 -
+    if ($LASTEXITCODE -ne 0) { Write-Warning "Fresh config sync failed (python3 missing in $WslDistro?)" }
+    else { $freshCfgOut | ForEach-Object { Write-Host $_ } }
+  }
 }
