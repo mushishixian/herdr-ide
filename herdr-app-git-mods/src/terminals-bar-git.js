@@ -33,6 +33,14 @@ function folder(cwd) {
   return cwd === h ? "~" : cwd.startsWith(h + "/") ? "~" + cwd.slice(h.length) : cwd;
 }
 
+function shortTokens(n) {
+  const v = Number(n) || 0;
+  if (v >= 1e9) return `${(v / 1e9).toFixed(1)}B`;
+  if (v >= 1e6) return `${(v / 1e6).toFixed(1)}M`;
+  if (v >= 1e3) return `${(v / 1e3).toFixed(0)}K`;
+  return String(Math.round(v));
+}
+
 function lead(all, id) {
   const mine = all.filter((p) => p.tab === id);
   return mine.find((p) => p.focused) ?? mine.find((p) => p.program?.agent) ?? mine[0];
@@ -142,7 +150,8 @@ export default class TerminalsBarGit extends View {
       const curBranch = shared("ide.branchBySpace")?.[space.id] || space.branch || "";
       const sync = shared("ide.gitSyncBySpace")?.[space.id] ?? { ahead: 0, behind: 0 };
       const dirtySeq = shared("ide.git.dirtySeq") ?? 0;
-      const sig = `${space.id}|${curBranch}|${sync.ahead}|${sync.behind}|${dirtySeq}`;
+      const usageAt = shared("ide.usage.v3.summary")?.at ?? 0;
+      const sig = `${space.id}|${curBranch}|${sync.ahead}|${sync.behind}|${dirtySeq}|${usageAt}`;
       if (sig !== this.lastSyncSig) {
         this.lastSyncSig = sig;
         cx2.notify();
@@ -285,6 +294,14 @@ export default class TerminalsBarGit extends View {
           ),
       )
       .child(pillBtn("tm-jenkins", "Jenkins", "触发 Jenkins 构建（当前项目）", () => run("ide-sidebar.jenkinsBuild")))
+      .child(
+        pillBtn(
+          "tm-usage",
+          shared("ide.usage.v3.summary") ? `用量 ${shortTokens(shared("ide.usage.v3.summary").total)}` : "用量",
+          "查看 Token 用量 / 费用 / 速度统计",
+          () => run("mod.open", { name: "usage-stats" }),
+        ),
+      )
       .child(pillBtn("tm-quick-open", "Files", "Quick Open (Ctrl+Q)", () => run("mod.open", { name: "quick-open" })))
       .child(
         own(div())

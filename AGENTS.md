@@ -9,6 +9,7 @@
   - `assets/spaces-ide/main.js`：手写的 space 侧栏 mod（不合包，原样部署）
   - `mods/git-status/main.js`：被布局内嵌的状态栏 mod
   - `mods/ide-pane-header/main.js`：替换内置 `terminals-pane` 的 pane 头部，按 agent 换图标（`layout` 的 `pane.header.content.mod` 指向它）
+  - `mods/usage-stats/main.js`：Token 用量/费用/速度 popup（顶栏“用量”打开）；数据由 WSL 的 `tokscale@4.27.2` 读原始日志现算，`deploy.ps1` 缺失时会自动 `npm i -g tokscale@4.27.2`；输出/总量含 reasoning，速度按各 agent 日志时间戳计算（OpenCode 从原始库取 `firstToken→completed`；Antigravity 从对话库 `steps.metadata` 取请求起止（CLI+IDE extension）；CommandCode 从 JSONL `meta.createdAt` 取用户回合起止，工具续轮无起点不计；其余用 tokscale 耗时；无耗时显示 —）
   - `bundle/`：从本机运行配置导出的快照（布局、键位、AI commit 配置），随 zip 分发
 - `herdr-sidebar/`：上游 herdr 的源码与文档（AGENTS.md、docs/），只作参考，不参与部署
 - `herdr-ide-portable.zip`：可搬到新电脑的便携包（仓库根，由 `export-bundle.ps1` 生成）

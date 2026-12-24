@@ -230,7 +230,14 @@ Deploy-Mod "ide-space-menu" @{ place = "none" } $smCode
 $rpCode = [System.IO.File]::ReadAllText((Join-Path $repoRoot "mods\recent-projects\main.js"), $utf8NoBom)
 Deploy-Mod "recent-projects" @{ place = "none"; title = "Recent Projects" } $rpCode
 
-# 11d. File icons (material SVG theme) -> %USERPROFILE%\.config\herdr-app\file-icons\material
+# 11d. Token usage stats popup (our own UI over local tokscale JSON; opened from topbar "用量")
+$usCode = [System.IO.File]::ReadAllText((Join-Path $repoRoot "mods\usage-stats\main.js"), $utf8NoBom)
+Deploy-Mod "usage-stats" @{
+  place = "none"; title = "Token Usage"
+  overlay = @{ kind = "popup"; at = "top"; offset = 32; width = 980; height = 0.86 }
+} $usCode
+
+# 11e. File icons (material SVG theme) -> %USERPROFILE%\.config\herdr-app\file-icons\material
 $fileIconsSrc = Join-Path $repoRoot "assets\file-icons\material"
 $fileIconsDst = "$env:USERPROFILE\.config\herdr-app\file-icons\material"
 if (Test-Path $fileIconsSrc) {
@@ -294,4 +301,8 @@ if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
     if ($LASTEXITCODE -ne 0) { Write-Warning "Fresh config sync failed (python3 missing in $WslDistro?)" }
     else { $freshCfgOut | ForEach-Object { Write-Host $_ } }
   }
+  # Usage stats engine: pinned local-only tokscale CLI; install once if missing.
+  $tsSh = 'for d in $HOME/.local/bin $HOME/.bun/bin $HOME/.local/lib/node-*/bin; do [ -x $d/tokscale ] && exec $d/tokscale --version; done; for n in $HOME/.local/bin/npm $HOME/.local/lib/node-*/bin/npm /usr/bin/npm; do [ -x $n ] && { $n install -g tokscale@4.27.2 --no-audit --no-fund >/dev/null 2>&1; break; }; done; for d in $HOME/.local/bin $HOME/.bun/bin $HOME/.local/lib/node-*/bin; do [ -x $d/tokscale ] && exec $d/tokscale --version; done; echo missing >&2; exit 1'
+  $tsOut = & wsl.exe -d $WslDistro -e sh -c $tsSh 2>&1
+  if ($LASTEXITCODE -ne 0) { Write-Warning "tokscale not available in WSL: $tsOut" } else { Write-Host "tokscale: $tsOut" }
 }
