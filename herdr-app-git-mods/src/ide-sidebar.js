@@ -2223,7 +2223,6 @@ export default class IdeSidebar extends View {
               .children(descs.map(buildRow))
               .when(descs.length === 0, (el) => el.child(div().p(10).text_size(12).text_color(t.dim).child(this.error || (this.loadingExplorer ? "Loading files…" : "No files")))),
           )
-          .child(Scrollbar.vertical("ide-exp-tree").absolute().inset_0())
           .when(Boolean(this.filesDrag) && Boolean(this.dragPos), (el) => {
             const d = this.filesDrag;
             const p = this.dragPos;

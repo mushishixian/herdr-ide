@@ -167,6 +167,8 @@ Deploy-Mod "terminals-bar-git" $null $tbCode
 
 $toastCode = [System.IO.File]::ReadAllText((Join-Path $repoRoot "src\ide-toast.js"), $utf8NoBom)
 Deploy-Mod "ide-toast" @{ place = "none" } $toastCode
+# Keep the Windows toast identity and herdr-toast:// click handler registered.
+try { & (Join-Path $repoRoot "register-toast-aumid.ps1") | Out-Null } catch { Write-Warning "Toast activation registration failed: $_" }
 
 # Startup splash (full-window loading screen; opened by terminals-bar-git / git-status at startup)
 $splashCode = [System.IO.File]::ReadAllText((Join-Path $repoRoot "src\startup-splash.js"), $utf8NoBom)

@@ -10,8 +10,9 @@ const DOT = { error: "blocked", warning: "working", success: "done", info: "acce
 let lastNativeSig = "";
 let lastNativeAt = 0;
 const psQuote = (s) => "'" + String(s ?? "").replace(/'/g, "''") + "'";
+const xmlEsc = (s) => String(s ?? "").replace(/[<>&"']/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&apos;" }[c]));
 
-function fireNativeToast(title, body) {
+function fireNativeToast(title, body, action) {
   const w = window();
   if (!w || w.platform !== "windows") return;
   if (w.active && w.visible) return; // user is looking at Herdr
@@ -21,13 +22,15 @@ function fireNativeToast(title, body) {
   if (now - lastNativeAt < 1500) return;
   lastNativeSig = sig;
   lastNativeAt = now;
+  const terminal = action?.name === "agent.focus" && /^[A-Za-z0-9._/-]+$/.test(action.args?.terminal ?? "")
+    ? action.args.terminal : "";
+  const launch = `herdr-toast://show${terminal ? `?terminal=${terminal}` : ""}`;
+  const xml = `<toast activationType="protocol" launch="${xmlEsc(launch)}"><visual><binding template="ToastGeneric"><text>${xmlEsc(title)}</text><text>${xmlEsc(body)}</text></binding></visual></toast>`;
   const script = [
     "[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]",
     "[void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]",
-    "$x = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)",
-    "$t = $x.GetElementsByTagName('text')",
-    "$null = $t.Item(0).AppendChild($x.CreateTextNode(" + psQuote(title) + "))",
-    "$null = $t.Item(1).AppendChild($x.CreateTextNode(" + psQuote(body) + "))",
+    "$x = New-Object Windows.Data.Xml.Dom.XmlDocument",
+    "$x.LoadXml(" + psQuote(xml) + ")",
     "$toast = [Windows.UI.Notifications.ToastNotification]::new($x)",
     "try { [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Herdr').Show($toast) } catch { [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show($toast) }",
     "Start-Sleep -Milliseconds 400",
@@ -44,6 +47,7 @@ export default class IdeToast extends View {
       fireNativeToast(
         p.title || "Herdr",
         String(p.body ?? "").replace(/\s*\n\s*/g, " · ").slice(0, 200),
+        p.action,
       );
     }
     const login = /^([a-z0-9][a-z0-9_.-]{0,31}) needs login; run hc machine login \1$/.exec(p.body ?? "");

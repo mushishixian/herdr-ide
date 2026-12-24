@@ -658,12 +658,12 @@ export default class Spaces extends View {
               if (becameDone) {
                 if (soundsOn) playSound("done");
                 if (!tg.active || !winActive) {
-                  notify({ title: `${tg.label} 完成`, body: tg.spaceName, level: "success", timeout: 4000 });
+                  notify({ title: `${tg.label} 完成`, body: tg.spaceName, level: "success", timeout: 4000, action: { name: "agent.focus", args: { terminal: tg.terminal } } });
                 }
               } else if (becameBlocked) {
                 if (soundsOn) playSound("blocked");
                 if (!tg.active || !winActive) {
-                  notify({ title: `${tg.label} 等待确认`, body: tg.spaceName, level: "warning", timeout: 5000 });
+                  notify({ title: `${tg.label} 等待确认`, body: tg.spaceName, level: "warning", timeout: 5000, action: { name: "agent.focus", args: { terminal: tg.terminal } } });
                 }
               }
             } catch {}
